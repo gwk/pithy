@@ -140,6 +140,14 @@
         fixture.innerHTML = '<div class="bleed">Wide content</div>';
         check(Math.abs(required(fixture.firstElementChild).getBoundingClientRect().width -
           doc.documentElement.clientWidth) < 1, 'Document bleed does not match the root content width.');
+        // Wide content in an overflow wrapper must scroll inside the wrapper rather than widen the fit-content body.
+        for (const cls of ['overflow-x-auto', 'bleed overflow-x-auto']) {
+          fixture.innerHTML = `<div class="${cls}"><div style="width:${2 * win.innerWidth}px">Wide content</div></div>`;
+          const wrapper = required(fixture.firstElementChild);
+          check(doc.documentElement.scrollWidth === doc.documentElement.clientWidth,
+            `Wide content in a ${cls} wrapper widened the document.`);
+          check(wrapper.scrollWidth > wrapper.clientWidth, `Wide content in a ${cls} wrapper does not scroll.`);
+        }
       });
 
       for (const documentLayout of [false, true]) {
