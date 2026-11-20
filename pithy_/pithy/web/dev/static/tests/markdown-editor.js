@@ -116,6 +116,33 @@ runTestSuite(async check => {
     checkEqual(expected.join('\n'), describeLayer(layer), `Blocks: ${JSON.stringify(lines)}`);
   }
 
+  // Force one trial to change geometry independently of the fonts installed on the test machine.
+  const stylesheet = mdNonNull([...document.styleSheets].find(sheet => sheet.href?.endsWith('/markdown.css')));
+  const rule = stylesheet.insertRule(
+    '#editor[real-bold] .md-strong[data-md-bold] { font-weight: inherit; }', stylesheet.cssRules.length);
+  const mismatchRule = stylesheet.insertRule(
+    '#editor[real-bold] .md-strong[data-md-bold][data-test-shift] { letter-spacing: 1px; }', stylesheet.cssRules.length);
+  try {
+    editor.value = '**matching** and **different** followed by text';
+    const spans = layer.querySelectorAll('.md-strong');
+    const matching = mdNonNull(spans[0]);
+    const different = mdNonNull(spans[1]);
+    different.setAttribute('data-test-shift', '');
+    textarea.setSelectionRange(4, 23, 'backward');
+    editor.setAttribute('real-bold', '');
+    await settle();
+    check(matching.hasAttribute('data-md-bold'), 'A matching run keeps the real-bold style');
+    check(!different.hasAttribute('data-md-bold'), 'A mismatched run on the same line keeps the stroke');
+    checkEqual('4,23,backward', [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection].join(','),
+      'Bold verification preserves selection');
+    editor.removeAttribute('real-bold');
+    check(!matching.hasAttribute('data-md-bold'), 'Disabling real bold restores the stroke');
+  } finally {
+    editor.removeAttribute('real-bold');
+    stylesheet.deleteRule(mismatchRule);
+    stylesheet.deleteRule(rule);
+  }
+
   const preview = document.createElement('div');
   editor.after(preview);
   const tableHeader = 'Item | Count';

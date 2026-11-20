@@ -14,6 +14,7 @@
  * The element adds a coloring layer, drawn over the textarea, that repeats the text as styled spans.
  * The text is never transformed and no syntax is hidden; the editor shows exactly the characters that are submitted.
  * Add the `auto-resize` attribute to grow with the text instead of scrolling at a fixed height.
+ * Add the experimental `real-bold` attribute to use the browser's bold weight where it preserves the line geometry.
  *
  * Add the `attachments` attribute to accept pasted images; its value is the form field name for the image files.
  * A pasted image is inserted as a reference, e.g. `![Image 1](attachment:image-1.png)`, and shown in a strip below the text.
@@ -129,6 +130,8 @@ function reformatMarkdown(text, element) {
 
 class MarkdownEditor extends HTMLElement {
 
+  static observedAttributes = ['real-bold'];
+
   /** The coloring layer. It is kept when detached so that it can be restored without rendering again.
    * @type {HTMLDivElement|null} */
   #layer = null;
@@ -150,6 +153,26 @@ class MarkdownEditor extends HTMLElement {
   #stripKey = '';
 
   #observer = new MutationObserver(records => this.#onMutations(records));
+
+  #boldFrame = 0;
+
+  /** @type {number|undefined} */
+  #boldWidth;
+
+  #boldObserver = new ResizeObserver(([entry]) => {
+    const width = entry?.contentRect.width;
+    if (width === this.#boldWidth) return;
+    this.#boldWidth = width;
+    this.#scheduleBold();
+  });
+
+  #scheduleBold = () => {
+    if (this.#boldFrame || !this.isConnected || !this.hasAttribute('real-bold')) return;
+    this.#boldFrame = requestAnimationFrame(() => {
+      this.#boldFrame = 0;
+      if (this.#layer) mdTryBold(this.#layer);
+    });
+  };
 
   #onInput = () => this.refresh();
 
@@ -187,6 +210,7 @@ class MarkdownEditor extends HTMLElement {
     document.addEventListener('formdata', this.#onFormData); // The event bubbles, and the textarea's form can change.
     // Observe children so that the editor survives DOM replacement, such as an htmx morph or late parsing of the textarea.
     this.#observer.observe(this, {childList: true, subtree: true, characterData: true});
+    this.attributeChangedCallback();
     this.refresh();
   }
 
@@ -197,6 +221,30 @@ class MarkdownEditor extends HTMLElement {
     document.removeEventListener('reset', this.#onReset);
     document.removeEventListener('formdata', this.#onFormData);
     this.#observer.disconnect();
+    this.#stopBoldObserver();
+  }
+
+
+  attributeChangedCallback() {
+    if (!this.isConnected) return;
+    if (this.hasAttribute('real-bold')) {
+      this.#boldObserver.observe(this);
+      document.fonts.addEventListener('loadingdone', this.#scheduleBold);
+      document.fonts.addEventListener('loadingerror', this.#scheduleBold);
+      this.#scheduleBold();
+    } else {
+      this.#stopBoldObserver();
+    }
+  }
+
+
+  #stopBoldObserver() {
+    this.#boldObserver.disconnect();
+    document.fonts.removeEventListener('loadingdone', this.#scheduleBold);
+    document.fonts.removeEventListener('loadingerror', this.#scheduleBold);
+    cancelAnimationFrame(this.#boldFrame);
+    this.#boldFrame = 0;
+    for (const span of this.#layer?.querySelectorAll('[data-md-bold]') ?? []) span.removeAttribute('data-md-bold');
   }
 
 
@@ -293,6 +341,7 @@ class MarkdownEditor extends HTMLElement {
     for (let i = start; i < oldEnd; i++) mdNonNull(layer.childNodes[start]).remove();
     for (let i = start; i < end; i++) layer.insertBefore(mdLineElement(mdNonNull(lines[i])), following);
     this.#keys = keys;
+    this.#scheduleBold();
   }
 
 
@@ -343,6 +392,62 @@ class MarkdownEditor extends HTMLElement {
       this.refresh();
     }
   }
+}
+
+
+/** Try bold in batches and keep it only where character boxes and line dimensions match the regular layout.
+ * @param {HTMLDivElement} layer
+ */
+function mdTryBold(layer) {
+  const lines = [];
+  for (const line of layer.children) {
+    const spans = line.querySelectorAll('.md-strong');
+    if (spans.length) lines.push({line, spans});
+    for (const span of spans) span.removeAttribute('data-md-bold');
+  }
+  if (!lines.length || !layer.getClientRects().length) return;
+
+  const range = document.createRange();
+  const regular = lines.map(({line}) => mdLineGeometry(line, range));
+  for (const {spans} of lines) for (const span of spans) span.setAttribute('data-md-bold', '');
+  const changed = lines.flatMap(({line, spans}, idx) => {
+    const geometry = regular[idx];
+    return mdLineGeometry(line, range) === geometry ? [] : [{line, spans, geometry}];
+  });
+  for (const {spans} of changed) for (const span of spans) span.removeAttribute('data-md-bold');
+
+  // A fallback glyph can reject the entire line on the first pass. Try its separate spans independently.
+  for (const {line, spans, geometry} of changed) {
+    if (spans.length < 2) continue;
+    for (const span of spans) {
+      span.setAttribute('data-md-bold', '');
+      if (mdLineGeometry(line, range) !== geometry) span.removeAttribute('data-md-bold');
+    }
+  }
+}
+
+
+/** Record character boxes relative to their line so changes elsewhere cannot displace the comparison.
+ * @param {Element} line
+ * @param {Range} range
+ */
+function mdLineGeometry(line, range) {
+  const {x, y, width, height} = line.getBoundingClientRect();
+  const geometry = [width, height];
+  for (const child of line.childNodes) {
+    const node = child instanceof Text ? child : child.firstChild;
+    if (!(node instanceof Text)) continue;
+    let offset = 0;
+    for (const char of node.data) {
+      range.setStart(node, offset);
+      offset += char.length;
+      range.setEnd(node, offset);
+      const rects = range.getClientRects();
+      geometry.push(rects.length);
+      for (const rect of rects) geometry.push(rect.x - x, rect.y - y, rect.width, rect.height);
+    }
+  }
+  return geometry.join(',');
 }
 
 
