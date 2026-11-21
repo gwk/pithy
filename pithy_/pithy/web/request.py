@@ -212,7 +212,9 @@ class Request:
             content_type=part.content_type,
           ))
     except MultipartError as e:
-      raise BadRequestError(f'parse_multipart: {e}.') from e
+      desc = ': '.join(str(arg) for arg in e.args)
+      #^ Some errors carry the underlying exception as a second argument, which `str(e)` would render as a tuple.
+      raise BadRequestError(f'parse_multipart: {desc}.') from e
     return result
 
 

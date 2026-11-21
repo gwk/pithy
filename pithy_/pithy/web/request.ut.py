@@ -208,6 +208,19 @@ def _() -> None:
   utest({'tag': ['alpha', 'beta']}, req.parse_multipart, max_bytes=4096)
 
 
+@utest_run
+def _() -> None:
+  'parse_multipart: a parser error becomes a 400 whose detail is a sentence, including an error with a second argument.'
+  boundary = 'boundary123'
+  for part, detail in [
+    (b'Content-Disposition form-data\r\n\r\nx', 'parse_multipart: Malformed segment header.'),
+    (b'Content-Disposition: form-data; name="\xff"\r\n\r\nx', 'parse_multipart: Segment header failed to decode: '
+      "'utf-8' codec can't decode byte 0xff in position 38: invalid start byte."),
+  ]:
+    req = _make_request(f'multipart/form-data; boundary={boundary}', _make_multipart(boundary, part))
+    utest_exc(BadRequestError(detail), req.parse_multipart, max_bytes=4096)
+
+
 # body_params dispatch
 
 @utest_run
