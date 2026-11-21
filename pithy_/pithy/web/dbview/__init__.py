@@ -28,10 +28,6 @@ _context_keywords_ = ['aggregate queries', 'database browser', 'foreign keys', '
   'query interface', 'query plan', 'read only', 'sql', 'sqlite', 'starlette']
 
 
-type FieldPath = tuple[str,...]
-'A field relative to the base table. A local field has only its column name.'
-
-
 count_order = 'COUNT(*) DESC'
 
 
@@ -74,6 +70,7 @@ class TableAbbrs:
 class DbView:
   '''
   An object that provides a web interface for running SQL queries.
+
   Custom accepts a comma-separated SQL result column list with optional AS aliases. In Count mode,
   the checked columns and custom expressions are the group keys. An empty selection counts all filtered rows.
 
@@ -188,8 +185,8 @@ class DbView:
           checkbox['data-width'] = 2 if table_vis[col.name].key else 1
         en_col_spans.append(Label(cl='en-col', _=[checkbox, col.name]))
       if counting:
-        selected_fields = ((col.name,) for col in table.columns if col.name in en_col_names)
-        if keys := fmt_group_keys(abbrs.table_abbr, selected_fields, table_vis, len(custom_names)):
+        en_cols = [col for col in table.columns if col.name in en_col_names]
+        if keys := fmt_group_keys(abbrs.table_abbr, en_cols, table_vis, len(custom_names)):
           group_order = f'{count_order}, {keys}'
 
       order_by = params.get('order_by', '') or (group_order if counting else self.order_by[schema.name].get(table.name, ''))
@@ -281,7 +278,7 @@ class DbView:
       assert abbrs is not None
       div.extend(
         self.render_table(conn=conn, schema=schema, table=table, abbrs=abbrs, path=path, params=params,
-          en_col_names=en_col_names, order_by=order_by, custom_names=custom_names))
+          en_col_names=en_col_names, order_by=order_by, counting=counting, custom=custom, custom_names=custom_names))
 
     return div
 
@@ -306,11 +303,15 @@ class DbView:
 
 
   def render_table(self, *, conn:Conn, schema:Schema, table:Table, abbrs:TableAbbrs, path:str, params:QueryParams,
-   en_col_names:set[str], order_by:str, custom_names:tuple[str,...]=()) -> list[HtmlNode]:
+   en_col_names:set[str], order_by:str, counting:bool, custom:str, custom_names:tuple[str,...]) -> list[HtmlNode]:
+    '''
+    Run the query and return the query, plan, and either the error or the paginated result table.
 
-    counting = params.get('mode') == 'count'
+    `custom` is the stripped Custom parameter and `custom_names` are the result column names that it produces.
+    In Count mode, `order_by` should name the group keys so that the order of tied groups is stable.
+    '''
     distinct = not counting and bool(params.get('distinct'))
-    fields:dict[FieldPath,Column] = {(col.name,): col for col in table.columns if col.name in en_col_names}
+    en_cols = [col for col in table.columns if col.name in en_col_names]
     where = params.get('where', '')
 
     limit = int_param(params, 'limit', default=100, min=1)
@@ -319,14 +320,11 @@ class DbView:
     table_vis = self.vis[schema.name][table.name]
 
     columns_part, from_clause, col_headers, render_cell_fns = fmt_select_cols(
-      schema=schema.name, table=table.name, abbrs=abbrs, path=path, cols=list(fields.values()),
-      table_vis=table_vis, counting=counting, custom=params.get('custom', '').strip(), custom_names=custom_names)
+      schema=schema.name, table=table.name, abbrs=abbrs, path=path, cols=en_cols,
+      table_vis=table_vis, counting=counting, custom=custom, custom_names=custom_names)
 
-    group_clause = ''
-    if counting and (fields or custom_names):
-      keys = fmt_group_keys(abbrs.table_abbr, fields, table_vis, len(custom_names))
-      group_clause = f'\nGROUP BY {keys}'
-      order_by = order_by or f'{count_order}, {keys}'
+    group_keys = fmt_group_keys(abbrs.table_abbr, en_cols, table_vis, len(custom_names)) if counting else ''
+    group_clause = f'\nGROUP BY {group_keys}' if group_keys else ''
     distinct_clause = (' DISTINCT' if distinct else '')
     where_clause = f'\nWHERE ({where}\n)' if where else ''
     #^ The parentheses confine the raw SQL to a single expression, so that it cannot add clauses or comment out what follows.
@@ -340,7 +338,7 @@ class DbView:
     error = ''
     try:
       plan = fmt_query_plan(c.run(f'EXPLAIN QUERY PLAN {query}'))
-    except Exception as e:
+    except (SqliteError, ValueError) as e:
       error = f'Explain query failed: {e}'
       plan = ''
 
@@ -363,7 +361,7 @@ class DbView:
           else:
             count_query = f'SELECT COUNT(){from_clause}{where_clause}'
           count = c.run(count_query).one_col()
-        except Exception as e:
+        except (SqliteError, ValueError) as e:
           error = f'Count query failed: {e}'
 
 
@@ -379,7 +377,7 @@ class DbView:
     else:
       pagination = Div(id='pagination', cl='kv-grid-max',
         _=pagination_control(count=count, limit=limit, offset=offset, params=params,
-          noun='group' if counting and (fields or custom_names) else 'result'))
+          noun='group' if group_keys else 'result'))
       parts.extend([
         pagination,
         Div(id='results', _=HtmlTable(
@@ -402,13 +400,18 @@ def fmt_query_plan(rows:Iterable[Row]) -> str:
   return '\n'.join(lines)
 
 
-def fmt_group_keys(abbr:str, fields:Iterable[FieldPath], table_vis:dict[str,Vis], num_custom:int) -> str:
-  'Group custom expressions by result position so even an alias matching a source column groups by the expression.'
+def fmt_group_keys(abbr:str, cols:Iterable[Column], table_vis:dict[str,Vis], num_custom:int) -> str:
+  '''
+  Return the comma-separated group keys for the given columns followed by `num_custom` custom expressions.
+
+  Columns are named with the table abbreviation.
+  Custom expressions are named by result position, so that an alias matching a source column still groups by the expression.
+  '''
   keys = []
   width = 0
-  for field in fields:
-    keys.append(qqe(abbr, *field))
-    width += 2 if table_vis[field[-1]].key else 1 # A lookup also projects its display value.
+  for col in cols:
+    keys.append(qqe(abbr, col.name))
+    width += 2 if table_vis[col.name].key else 1 # A lookup also projects its display value.
   keys.extend(str(width + i) for i in range(1, num_custom + 1))
   return ', '.join(keys)
 
