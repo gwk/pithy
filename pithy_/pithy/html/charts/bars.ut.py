@@ -6,9 +6,15 @@ from utest import utest, utest_val
 
 series_a = BarSeries(name='a', points=[('x', 1)])
 series_b = BarSeries(name='b', points=[('x', 2)])
-chart_figure(series=[series_a, series_b])
+clustered = chart_figure(series=[series_a, series_b])
 utest_val((0, 2), (series_a.kind_idx, series_a.kind_count), desc='first bar series cluster position')
 utest_val((1, 2), (series_b.kind_idx, series_b.kind_count), desc='second bar series cluster position')
+
+utest(None, chart_figure().pick_opt, cl='legend')
+utest(None, chart_figure(series=[series_a]).pick_opt, cl='legend')
+utest(2, len, list(clustered.pick(cl='legend').pick_all(cl='legend-item')))
+utest(1, len, list(chart_figure(series=[series_a], show_legend=True).pick(cl='legend').pick_all(cl='legend-item')))
+utest(None, chart_figure(series=[series_a, series_b], show_legend=False).pick_opt, cl='legend')
 
 
 def negative_bar_html() -> str:

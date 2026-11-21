@@ -470,6 +470,7 @@ def chart_figure(*,
  x:ChartAxis|None=None,
  y:ChartAxis|None=None,
  series:Iterable[ChartSeries]=(),
+ show_legend:bool|None=None,
  symmetric_xy:bool=False,
  dbg:bool=False,
  **kw_attrs:Any) -> Figure:
@@ -479,6 +480,7 @@ def chart_figure(*,
   `title` is an optional string subtree that is inserted into a <figcaption> element.
     `x` and `y` are optional ChartAxis objects that define the chart axes.
     `series` is a sequence of ChartSeries objects that define the chart data.
+    `show_legend` controls legend visibility. The default (`None`) shows the legend for two or more series.
     `symmetric_xy` is a boolean that, if True, forces the x and y axes to have the same min and max values.
   '''
 
@@ -538,8 +540,6 @@ def chart_figure(*,
   row = chart.append(Div(cl='vis-row',
     style=f'--max-tick-x-label-len:{max_tick_x_label_len}ch; --tick-y-count:{len(y_tick_divs)}'))
 
-  legend = chart.append(Div(cl='legend'))
-
   gutter_left = row.append(Div(cl='gutter-left'))
 
   gutter_left.append(Div(cl='origin')) # Empty box.
@@ -563,7 +563,9 @@ def chart_figure(*,
       Div(cl='dbg packed-bar-step'),
       Div(cl='dbg bar-step')])
 
-  legend._ = [s.make_legend_item_div() for s in series]
+  if show_legend is None: show_legend = len(series) > 1
+  if show_legend:
+    chart.append(Div(cl='legend', _=[s.make_legend_item_div() for s in series]))
 
   return chart
 

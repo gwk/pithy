@@ -134,7 +134,10 @@ figure.chart :is(.vis, .ticks.y) {
 }
 
 figure.chart :is(.origin, .ticks.x) {
-  height: calc(0.707 * var(--tick-font-scale) * var(--max-tick-x-label-len) + var(--tick-len) + 0.5rem);
+  /* Both gutters reserve the same height so the plot and y-axis stay aligned.
+  Allow a label line box plus its width projected at 45 degrees, then leave space below the labels. */
+  --x-label-depth: calc((1lh + 0.707 * var(--max-tick-x-label-len)) * var(--tick-font-scale));
+  height: calc(max(var(--tick-len), var(--x-label-depth)) + 0.5rem);
   min-height: 1ch;
 }
 
@@ -303,7 +306,7 @@ figure.chart > figcaption {
   padding: 0.5rem 0;
 }
 figure.chart > .legend {
-  padding: 0.5rem 0;
+  padding-bottom: 0.5rem; /* The x-axis gutter provides the space above the legend. */
 }
 figure.chart .origin {
   background-color: inherit;
