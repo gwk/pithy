@@ -135,20 +135,29 @@ class Conn(sqlite3.Connection):
   def __exit__(self, exc_type:OptTypeBaseExc, exc_value:OptBaseExc, traceback:OptTraceback) -> Literal[False]:
     '''
     On context manager exit, commit the transaction, or roll back if an exception propagated.
-    The exit is guarded by `in_transaction` so a failed BEGIN (no active transaction) does not issue a spurious ROLLBACK.
+    If COMMIT fails with the transaction still active, roll it back before propagating the error.
+    The transaction timing is recorded on the connection and on the propagating exception, including a COMMIT failure.
     The connection is not closed; use `Conn.closing()` to guarantee closing.
     '''
-    if self.in_transaction:
-      if exc_type: # Exception raised.
-        self.transaction_pre_rollback_time = get_time() - self.transaction_start
-        self.run_effect('ROLLBACK')
-      else:
-        self.run_effect('COMMIT')
-    self.transaction_time = get_time() - self.transaction_start
-    if exc_value is not None:
-      setattr(exc_value, 'transaction_time', self.transaction_time)
-      exc_value.add_note(
-        f'transaction_time: {self.transaction_time:.5f}s; pre_rollback_time: {self.transaction_pre_rollback_time:.5f}s.')
+    exc = exc_value
+    try:
+      if self.in_transaction:
+        if exc_type: # Exception raised.
+          self.transaction_pre_rollback_time = get_time() - self.transaction_start
+          self.run_effect('ROLLBACK')
+        else:
+          try: self.run_effect('COMMIT')
+          except BaseException as commit_exc:
+            exc = commit_exc
+            self.transaction_pre_rollback_time = get_time() - self.transaction_start
+            if self.in_transaction: self.run_effect('ROLLBACK')
+            raise
+    finally: # Record the timing even when COMMIT or ROLLBACK fails.
+      self.transaction_time = get_time() - self.transaction_start
+      if exc is not None:
+        setattr(exc, 'transaction_time', self.transaction_time)
+        exc.add_note(
+          f'transaction_time: {self.transaction_time:.5f}s; pre_rollback_time: {self.transaction_pre_rollback_time:.5f}s.')
     return False
 
 

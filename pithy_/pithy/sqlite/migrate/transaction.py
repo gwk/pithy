@@ -24,11 +24,13 @@ def migration_transaction(conn:Conn, *, max_errors:int=100, trial:bool=False) ->
   Disables foreign keys (step 1), opens a single immediate transaction (step 2), yields a cursor for steps 4-9,
   runs the foreign_key_check (step 10) just before commit (step 11), and restores foreign keys (step 12).
   The PRAGMA foreign_keys toggle must occur outside any transaction, which is why it brackets the `with conn:` block.
+  The connection's original foreign_keys setting is restored afterwards, whether or not the migration succeeds.
 
   When `trial` is true, the transaction is rolled back after the foreign_key_check passes, so the database is left unchanged.
   Effects that a migration has outside the database are not undone.
   '''
-  conn.run_effect('PRAGMA foreign_keys = OFF') # 1. TODO: query and save; only turn off if they are on.
+  fks_enabled = bool(conn.run('PRAGMA foreign_keys').one_col())
+  if fks_enabled: conn.run_effect('PRAGMA foreign_keys = OFF') # 1.
   try:
     with conn: # 2. BEGIN IMMEDIATE; commits on success (11), rolls back if an exception propagates.
       # 3 is implicit for indexes: the declared schema contains them, so the generator can rebuild them.
@@ -39,7 +41,7 @@ def migration_transaction(conn:Conn, *, max_errors:int=100, trial:bool=False) ->
       if trial: raise _TrialRollback
   except _TrialRollback: pass
   finally:
-    conn.run_effect('PRAGMA foreign_keys = ON') # 12. TODO: only turn on if they were originally on.
+    if fks_enabled: conn.run_effect('PRAGMA foreign_keys = ON') # 12.
 
 
 def run_migration(conn:Conn, migration:list[str], max_errors:int=100) -> None:

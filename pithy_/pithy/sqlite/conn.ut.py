@@ -173,3 +173,21 @@ def _test_exit_transaction_handling() -> None:
         raise Boom()
     except Boom: pass
     utest(0, conn.execute('SELECT count() FROM t').one_col, _utest_label='No value committed.')
+
+  # A failed COMMIT rolls back, and the error carries the transaction timing.
+  with closing(make_conn()) as conn:
+    conn.run_effect('PRAGMA foreign_keys = ON')
+    conn.run_effect('CREATE TABLE p (id INTEGER PRIMARY KEY)')
+    conn.run_effect('CREATE TABLE c (x INT REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)')
+    try:
+      with conn:
+        conn.run_effect('INSERT INTO c (x) VALUES (1)') # The deferred violation is reported at COMMIT.
+    except sqlite3.IntegrityError as e:
+      utest('COMMIT', getattr, e, 'query')
+      utest(conn.transaction_time, getattr, e, 'transaction_time')
+      utest(True, any, [n.startswith('transaction_time: ') for n in e.__notes__], _utest_label='commit error has the timing note')
+    else:
+      raise AssertionError('Expected the deferred foreign key violation to fail the commit.')
+    utest_val(False, conn.in_transaction, 'failed commit rolled back')
+    utest_val(True, conn.transaction_time > 0, 'failed commit recorded transaction_time')
+    utest(0, conn.execute('SELECT count() FROM c').one_col, _utest_label='failed commit left no rows')
