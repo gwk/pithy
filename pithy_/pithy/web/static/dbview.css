@@ -25,6 +25,63 @@ A flex column keeps each block at full width; the results div scrolls wide table
   margin-right: 0.5em;
 }
 
+/* The table select is a customizable select where supported; elsewhere it remains a native select with labeled groups.
+Each schema's option group is one column of the picker, headed by the group label. */
+@supports (appearance: base-select) {
+  .dbview select[name='table'],
+  .dbview select[name='table']::picker(select) {
+    appearance: base-select;
+  }
+
+  .dbview select[name='table']::picker(select) {
+    background-color: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--fg);
+  }
+
+  /* The inner button exists only to hold the schema prefix and the selected content; the select itself is the visible control. */
+  .dbview select[name='table'] > button {
+    display: contents;
+  }
+
+  /* The button's own placeholder text is for WebKit, which leaves the selected content empty for a disabled option. */
+  .dbview select[name='table'] selectedcontent:not(:empty) + .placeholder {
+    display: none;
+  }
+
+  /* The columns wrap onto further rows when they exceed the width of the picker, which does not scroll horizontally. */
+  .dbview select[name='table'] .schemas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5em;
+    padding: 0.25em;
+  }
+
+  /* Options take the density of a native menu; the browsers' own defaults differ and are much taller.
+  The checkmark has a fixed width so that the group legend can be indented to align with the option text:
+  the indent is the option padding, the checkmark and the gap. */
+  .dbview select[name='table'] legend {
+    color: inherit; /* Safari greys the legend and Chrome bolds it; the weight and color are set so that they agree. */
+    font-size: inherit; /* Safari shrinks the legend, which would scale the indent. */
+    font-weight: bold;
+    padding: 0.25em 0.5em 0.25em 2em;
+  }
+
+  .dbview select[name='table'] optgroup {
+    border: none; /* Safari draws a rule above each group after the first, which suits stacked groups, not columns. */
+  }
+
+  .dbview select[name='table'] option {
+    gap: 0.5em;
+    min-block-size: 0;
+    padding: 0 0.5em;
+  }
+
+  .dbview select[name='table'] option::checkmark {
+    inline-size: 1em;
+  }
+}
+
 .dbview form > input[type='search'] {
   width: 100%; /* Long where and order by clauses need the full column; limit and offset are wrapped and stay narrow. */
 }

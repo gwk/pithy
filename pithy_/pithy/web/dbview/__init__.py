@@ -12,8 +12,8 @@ from starlette.datastructures import QueryParams
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from ...html import (A, Details, Div, Form, H1, HtmlNode, Input, Label, MuChild, Pre, Present, Script, Select, Summary,
-  Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
+from ...html import (A, Button, Details, Div, Form, H1, HtmlNode, Input, Label, Legend, MuChild, Optgroup, Option, Pre, Present,
+  Script, Select, Selectedcontent, Span, Summary, Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
 from ...html.parse import linkify
 from ...html.parts import pagination_control
 from ...sqlite import Conn, Row
@@ -205,8 +205,6 @@ class DbView:
       en_col_spans = []
       order_by = ''
 
-    table_names = [qqe(s.name, t.name) for s in self.schemas.values() for t in s.tables]
-
     div = Div(cl='dbview')
 
     div.append(dbview_ui_script())
@@ -222,11 +220,7 @@ class DbView:
 
     form.extend(
       Label('Table:'),
-      Div(Select(name='table',
-        onchange='findId("columns").replaceChildren(); \
-          findSelAll("input.clear-on-table-change").forEach(el => el.value = el.dataset.default ?? ""); \
-          this.form.submit()')
-        .options(placeholder='Table', value=table_name, options=table_names)),
+      Div(self.table_select(table_name)),
 
       Label('Mode:', id='dbview-mode-label'),
       Div(cl='input-labels-inline', role='radiogroup', aria_labelledby='dbview-mode-label',
@@ -281,6 +275,54 @@ class DbView:
           en_col_names=en_col_names, order_by=order_by, counting=counting, custom=custom, custom_names=custom_names))
 
     return div
+
+
+  def table_select(self, table_name:str) -> Select:
+    '''
+    Return the table select, with one option group per schema.
+
+    `table_name` is the normalized name of the selected table, or the empty string.
+    The markup is a customizable select; dbview.css lays the groups out as columns where `appearance: base-select` is supported.
+    The text of each option is the unqualified table name, so that typing a table name selects it.
+    The button shows the qualified name of the selected table: the schema prefix is rendered here,
+    followed by the browser's clone of the selected option.
+    When no table is selected, the button also carries its own copy of the placeholder text.
+    Each group carries its label twice: the legend is what a customizable select displays and the stylesheet can style,
+    while the `label` attribute serves native selects.
+    Older HTML parsers drop the button, div and legends, leaving a native select of unqualified names in labeled groups.
+    A view of a single schema has no groups, because the label would carry no information.
+    '''
+    grouped = len(self.schemas) > 1
+    groups:list[HtmlNode] = []
+    selected_prefix:list[HtmlNode] = []
+    for s in self.schemas.values():
+      options = []
+      for t in s.tables:
+        name = qqe(s.name, t.name)
+        selected = (name == table_name)
+        if selected and s.name: selected_prefix = [Span(cl='schema', _=f'{qe(s.name)}.')]
+        options.append(Option(value=name, selected=Present(selected), _=qe(t.name)))
+      if grouped:
+        label = s.name or 'main'
+        groups.append(Optgroup(label=label, _=[Legend(label), *options]))
+      else:
+        groups.extend(options)
+
+    placeholder = [] if table_name else [Span(cl='placeholder', _='Table')]
+    #^ WebKit does not clone a disabled option into the selected content, which would leave the button empty.
+    #^ The stylesheet hides this copy wherever the selected content is not empty.
+
+    return Select(name='table',
+      onchange='this.querySelector(".schema")?.remove(); findId("columns").replaceChildren(); \
+        findSelAll("input.clear-on-table-change").forEach(el => el.value = el.dataset.default ?? ""); \
+        this.form.submit()',
+      #^ The schema prefix belongs to the previous selection, so it is removed before the submission reloads the page.
+      _=[
+        Button(Span(*selected_prefix, Selectedcontent(), *placeholder)),
+        #^ The outer span keeps the name together as one item of the select's layout.
+        Option(value='', disabled='', hidden='', selected=Present(not table_name), _='Table'),
+        *([Div(cl='schemas', _=groups)] if grouped else groups), # The div lays out each child as a column.
+      ])
 
 
   def get_schema_table(self, params:QueryParams) -> tuple[str,Schema,Table]|None:
