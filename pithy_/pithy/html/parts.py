@@ -18,7 +18,7 @@ _context_keywords_ = ['components', 'dark mode', 'htmx', 'json visualization', '
 
 
 def pagination_control(*, count:int|None, limit:int, offset:int, href:str='', hx_get:str='', params:Mapping[str,Any],
- link_attrs:MuAttrs|None=None) -> Div:
+ link_attrs:MuAttrs|None=None, noun:str='result') -> Div:
   """
   Generate a pagination control component.
 
@@ -29,6 +29,7 @@ def pagination_control(*, count:int|None, limit:int, offset:int, href:str='', hx
     href (str): Base URL for pagination links.
     hx_get (str): hx-get attribute for pagination links (mutually exclusive with `href`).
     params (Mapping[str, str]): Parameters for generating pagination links.
+    noun (str): Singular name for a result row, pluralized by appending "s".
 
   Returns:
     Div: Pagination control component as a Div element.
@@ -56,13 +57,13 @@ def pagination_control(*, count:int|None, limit:int, offset:int, href:str='', hx
   if count is None:
     msg.append('Query failed.')
   elif count == 0:
-    msg.append('No results.')
+    msg.append(f'No {noun}s.')
   elif count <= limit:
-    msg.append(f'{count} results.')
+    msg.append(f'{count} {noun}{"" if count == 1 else "s"}.')
   else:
     s = offset + 1
     l = min(offset + limit, count)
-    msg.append(f'{s:,}-{l:,} of {count:,} results.')
+    msg.append(f'{s:,}-{l:,} of {count:,} {noun}s.')
 
     use_hx = bool(hx_get)
     url_key = 'hx-get' if use_hx else 'href'

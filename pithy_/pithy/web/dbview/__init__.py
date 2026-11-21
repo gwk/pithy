@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import replace
+from sqlite3 import Error as SqliteError
 from typing import Any, Iterable
 from warnings import warn
 
@@ -23,8 +24,15 @@ from ...sqlite.util import sql_quote_entity as qe, sql_quote_qual_entity as qqe,
 from .vis import CellRenderFn, ValRenderFn, Vis
 
 
-_context_keywords_ = ['database browser', 'foreign keys', 'html table', 'pagination', 'query interface', 'query plan',
-  'read only', 'sql', 'sqlite', 'starlette']
+_context_keywords_ = ['aggregate queries', 'database browser', 'foreign keys', 'group by', 'html table', 'pagination',
+  'query interface', 'query plan', 'read only', 'sql', 'sqlite', 'starlette']
+
+
+type FieldPath = tuple[str,...]
+'A field relative to the base table. A local field has only its column name.'
+
+
+count_order = 'COUNT(*) DESC'
 
 
 class TableAbbrs:
@@ -66,7 +74,10 @@ class TableAbbrs:
 class DbView:
   '''
   An object that provides a web interface for running SQL queries.
-  The `where` and `order_by` params are interpolated into the query as raw SQL, so the endpoint must be restricted to trusted users.
+  Custom accepts a comma-separated SQL result column list with optional AS aliases. In Count mode,
+  the checked columns and custom expressions are the group keys. An empty selection counts all filtered rows.
+
+  The `custom`, `where` and `order_by` parameters accept raw SQL, so the endpoint must be restricted to trusted users.
   `render` refuses connections that do not have `PRAGMA query_only` set.
   Note that `mode='ro'` alone is insufficient, because it still permits writes to temp tables and writable attached databases.
   '''
@@ -142,28 +153,48 @@ class DbView:
 
     path = request.url.path
     params = request.query_params
+    mode = params.get('mode', 'rows')
+    if mode not in ('rows', 'count'): raise HTTPException(400, f'Invalid query mode: {mode!r}.')
+    counting = mode == 'count'
+    prefix = 'g-' if counting else 'c-'
+    group_order = ''
+    custom = params.get('custom', '').strip()
+    custom_names:tuple[str,...] = ()
+    custom_error = ''
 
     if nst := self.get_schema_table(params):
       table_name, schema, table = nst
       table_vis = self.vis[schema.name][table.name]
       abbrs = TableAbbrs(schema=schema.name, table=table.name, all_vis=table_vis.values())
 
-      # Enabled columns.
-      col_names = {c.name for c in table.columns}
-      en_col_names = set(
-        [k[2:] for k in params if k.startswith('c-') and k[2:] in col_names] # Ignore stale params from other tables.
-        or [c.name for c in table.columns if table_vis[c.name].show]
-        or [table.columns[0].name])
+      if custom:
+        # Let SQLite parse the projection and resolve its names, including quoted aliases and unaliased expressions.
+        try:
+          description = conn.run(f'SELECT {custom}\nFROM {table_name} AS {abbrs.table_abbr} LIMIT 0').description
+          custom_names = tuple(col[0] for col in description)
+        except (SqliteError, ValueError) as e:
+          custom_error = f'Invalid custom columns: {e}'
 
-      en_col_spans = [
-        Label(cl='en-col', _=[
-          Input(name=f'c-{col.name}', type='checkbox', checked=Present(col.name in en_col_names)),
-          col.name])
-        for col in table.columns]
+      en_col_names = {col.name for col in table.columns if prefix + col.name in params}
+      if not en_col_names and not counting and not custom:
+        en_col_names = {col.name for col in table.columns if table_vis[col.name].show} or {table.columns[0].name}
 
-      order_by:str = params.get('order_by', '') or self.order_by[schema.name].get(table.name, '')
+      en_col_spans = []
+      for col in table.columns:
+        checked = col.name in en_col_names
+        checkbox = Input(name=prefix + col.name, type='checkbox', checked=Present(checked))
+        if counting:
+          checkbox['data-group-key'] = qqe(abbrs.table_abbr, col.name)
+          checkbox['data-width'] = 2 if table_vis[col.name].key else 1
+        en_col_spans.append(Label(cl='en-col', _=[checkbox, col.name]))
+      if counting:
+        selected_fields = ((col.name,) for col in table.columns if col.name in en_col_names)
+        if keys := fmt_group_keys(abbrs.table_abbr, selected_fields, table_vis, len(custom_names)):
+          group_order = f'{count_order}, {keys}'
 
-      if not order_by and not table.primary_key: # Use implied ordering for compound keys.
+      order_by = params.get('order_by', '') or (group_order if counting else self.order_by[schema.name].get(table.name, ''))
+
+      if not counting and not order_by and not table.primary_key: # Use implied ordering for compound keys.
         if (primary_col := table.primary_column) and primary_col.datatype is int:
           # Order by descending to see most recent rows first.
           order_by = f'{abbrs.table_abbr}.{primary_col.name} DESC'
@@ -185,6 +216,9 @@ class DbView:
     div.append(H1(A(href=path, _='SELECT')))
 
     form = div.append(Form(cl='kv-grid-max', action=path, autocomplete='off',
+      onformdata='const order = this.elements.order_by; '
+        'if (this.elements.mode.value === "count" && order.value === order.dataset.groupOrder) '
+        'event.formData.delete("order_by")',
       oninput='if (event.target.name !== "offset") this.elements.offset.value = 0'))
     #^ autocomplete off is important for the table select input,
     #^ which otherwise remembers the current value when the user presses the back button.
@@ -197,21 +231,35 @@ class DbView:
           this.form.submit()')
         .options(placeholder='Table', value=table_name, options=table_names)),
 
-      Label('Distinct:'),
-      Div(Input(name='distinct', type='checkbox', checked=Present(params.get('distinct')))),
+      Label('Mode:', id='dbview-mode-label'),
+      Div(cl='input-labels-inline', role='radiogroup', aria_labelledby='dbview-mode-label',
+        onchange='const form = event.target.form; findId("columns").replaceChildren(); '
+          'form.elements.order_by.value = ""; form.submit()',
+        _=[Label(Input(type='radio', name='mode', value=value, checked=Present(value == mode)), label)
+          for value, label in [('rows', 'Rows'), ('count', 'Count')]]),
+    )
 
-      Label('Columns:'),
-      Div(id='columns', _=[
+    if not counting:
+      form.extend(Label('Distinct:'), Div(Input(name='distinct', type='checkbox', checked=Present(params.get('distinct')))))
+
+    form.extend(
+      Label('Group by:' if counting else 'Columns:'),
+      Div(id='columns', oninput='updateGroupOrder(event.target)', _=[
         *en_col_spans,
         Input(type='button', value='All', onclick='updateAllColCheckboxes(true)'),
         Input(type='button', value='None', onclick='updateAllColCheckboxes(false)'),
       ]),
 
+      Label('Custom:', for_='dbview-custom'),
+      Input(id='dbview-custom', name='custom', type='search', value=params.get('custom', ''), cl='clear-on-table-change',
+        data_num_cols=len(custom_names), oninput='updateGroupOrder(this)'),
+
       Label('Where:'),
       Input(name='where', type='search', value=params.get('where', ''), cl='clear-on-table-change'),
 
       Label('Order by:'),
-      Input(name='order_by', type='search', value=order_by,  cl='clear-on-table-change'),
+      Input(name='order_by', type='search', value=order_by, cl='clear-on-table-change',
+        data_group_order=group_order, data_count_order=count_order),
 
       Label('Limit:'),
       Div(Input(name='limit', type='search', value=params.get('limit', '100'), data_default=100,
@@ -225,14 +273,15 @@ class DbView:
       Div(Input(type='submit', value='Run Query')),
     )
 
-    if table_name:
+    if custom_error:
+      div.append(Details(Summary('Error'), Pre(cl='detail', _=custom_error), open=''))
+    elif table_name:
       assert schema
       assert table
       assert abbrs is not None
-      assert order_by is not None
       div.extend(
         self.render_table(conn=conn, schema=schema, table=table, abbrs=abbrs, path=path, params=params,
-          en_col_names=en_col_names, order_by=order_by))
+          en_col_names=en_col_names, order_by=order_by, custom_names=custom_names))
 
     return div
 
@@ -257,14 +306,11 @@ class DbView:
 
 
   def render_table(self, *, conn:Conn, schema:Schema, table:Table, abbrs:TableAbbrs, path:str, params:QueryParams,
-   en_col_names:set[str], order_by:str) -> list[HtmlNode]:
+   en_col_names:set[str], order_by:str, custom_names:tuple[str,...]=()) -> list[HtmlNode]:
 
-    assert en_col_names # Need at least one enabled column to render.
-
-    distinct = bool(params.get('distinct'))
-
-    en_cols = [c for c in table.columns if c.name in en_col_names]
-
+    counting = params.get('mode') == 'count'
+    distinct = not counting and bool(params.get('distinct'))
+    fields:dict[FieldPath,Column] = {(col.name,): col for col in table.columns if col.name in en_col_names}
     where = params.get('where', '')
 
     limit = int_param(params, 'limit', default=100, min=1)
@@ -273,13 +319,20 @@ class DbView:
     table_vis = self.vis[schema.name][table.name]
 
     columns_part, from_clause, col_headers, render_cell_fns = fmt_select_cols(
-      schema=schema.name, table=table.name, abbrs=abbrs, path=path, cols=en_cols, table_vis=table_vis)
+      schema=schema.name, table=table.name, abbrs=abbrs, path=path, cols=list(fields.values()),
+      table_vis=table_vis, counting=counting, custom=params.get('custom', '').strip(), custom_names=custom_names)
 
+    group_clause = ''
+    if counting and (fields or custom_names):
+      keys = fmt_group_keys(abbrs.table_abbr, fields, table_vis, len(custom_names))
+      group_clause = f'\nGROUP BY {keys}'
+      order_by = order_by or f'{count_order}, {keys}'
     distinct_clause = (' DISTINCT' if distinct else '')
     where_clause = f'\nWHERE {where}' if where else ''
     order_by_clause = f'\nORDER BY {order_by}' if order_by else ''
 
-    query = f'SELECT{distinct_clause}{columns_part}{from_clause}{where_clause}{order_by_clause}\nLIMIT {limit} OFFSET {offset}'
+    unpaged_query = f'SELECT{distinct_clause}{columns_part}{from_clause}{where_clause}{group_clause}'
+    query = f'{unpaged_query}{order_by_clause}\nLIMIT {limit} OFFSET {offset}'
 
     c = conn.cursor()
     error = ''
@@ -291,21 +344,20 @@ class DbView:
 
     rows = []
     if not error:
-      try: c = c.run(query)
-      except Exception as e:
-        error = f'Query failed: {e}'
-      else:
+      try:
+        c = c.run(query)
         rows = [Tr(_=[rcf(row) for rcf in render_cell_fns]) for row in c]
+      except (SqliteError, ValueError) as e:
+        error = f'Query failed: {e}'
 
     count:int|None = None
     if not error:
       if 0 < len(rows) < limit: count = offset + len(rows)
       else:
         try:
-          if distinct:
-            # Always count via a subquery; `COUNT(DISTINCT x)` ignores NULLs (unlike `SELECT DISTINCT`),
-            # and a single enabled column can produce multiple select columns.
-            count_query = f'SELECT COUNT() FROM (SELECT DISTINCT{columns_part}{from_clause}{where_clause})'
+          if distinct or counting or custom_names:
+            # Count result rows, including groups and distinct NULLs.
+            count_query = f'SELECT COUNT(*) FROM ({unpaged_query})'
           else:
             count_query = f'SELECT COUNT(){from_clause}{where_clause}'
           count = c.run(count_query).one_col()
@@ -324,7 +376,8 @@ class DbView:
       parts.append(Details(Summary('Error'), Pre(cl='detail', _=error), open=''))
     else:
       pagination = Div(id='pagination', cl='kv-grid-max',
-        _=pagination_control(count=count, limit=limit, offset=offset, params=params))
+        _=pagination_control(count=count, limit=limit, offset=offset, params=params,
+          noun='group' if counting and (fields or custom_names) else 'result'))
       parts.extend([
         pagination,
         Div(id='results', _=HtmlTable(
@@ -347,6 +400,17 @@ def fmt_query_plan(rows:Iterable[Row]) -> str:
   return '\n'.join(lines)
 
 
+def fmt_group_keys(abbr:str, fields:Iterable[FieldPath], table_vis:dict[str,Vis], num_custom:int) -> str:
+  'Group custom expressions by result position so even an alias matching a source column groups by the expression.'
+  keys = []
+  width = 0
+  for field in fields:
+    keys.append(qqe(abbr, *field))
+    width += 2 if table_vis[field[-1]].key else 1 # A lookup also projects its display value.
+  keys.extend(str(width + i) for i in range(1, num_custom + 1))
+  return ', '.join(keys)
+
+
 def int_param(params:QueryParams, name:str, *, default:int, min:int) -> int:
   'Parse an optional integer query parameter, raising a 400 error if it is malformed or less than `min`.'
   raw = params.get(name, '')
@@ -360,8 +424,8 @@ def int_param(params:QueryParams, name:str, *, default:int, min:int) -> int:
 sentinel_str = '\x10\xf8'
 sentinel_sql = 'char(0x10, 0xF8)'
 
-def fmt_select_cols(schema:str, table:str, abbrs:TableAbbrs, path:str, cols:list[Column], table_vis:dict[str,Vis]
- ) -> tuple[str,str,list[Th],list[CellRenderFn]]:
+def fmt_select_cols(schema:str, table:str, abbrs:TableAbbrs, path:str, cols:list[Column], table_vis:dict[str,Vis], *,
+ counting:bool=False, custom:str='', custom_names:tuple[str,...]=()) -> tuple[str,str,list[Th],list[CellRenderFn]]:
   '''
   Return "[cols...]", "FROM/JOIN ...", the rendered table header names, and a list of render functions for each column.
   The columns string has a leading space.
@@ -396,6 +460,8 @@ def fmt_select_cols(schema:str, table:str, abbrs:TableAbbrs, path:str, cols:list
     qcol = qe(col.name)
     qual_col = f'{t_abbr}.{qcol}'
     vis = table_vis[col.name]
+    # Group keys can use value renderers. A group has no individual source row to pass to a row renderer.
+    render_fn = None if counting and vis.renders_row else vis.render
     if vis.key:
       # Generate a scalar subquery to show the desired visualization column.
       # We need to select two columns: the actual column value (for the tooltip and link),
@@ -410,12 +476,12 @@ def fmt_select_cols(schema:str, table:str, abbrs:TableAbbrs, path:str, cols:list
       append_col_part(f'(SELECT IFNULL({sq_t_abbr}.{qe(vis.col)}, {sentinel_sql}) FROM {vis.fk_schema_table} AS {sq_t_abbr}'
         f' WHERE {valid_key_clause}{sq_t_abbr}.{qe(vis.fk_col)}={qual_col}) AS {qe(sq_col_name)}')
 
-      cell_fn = mk_cell_sq(col, vis, sq_col_name=sq_col_name, app_path=path, render_fn=vis.render, renders_row=vis.renders_row)
+      cell_fn = mk_cell_sq(col, vis, sq_col_name=sq_col_name, app_path=path, render_fn=render_fn, renders_row=vis.renders_row)
     else:
       th = Th(col.name)
       append_col_part(qcol)
-      if vis.render:
-        cell_fn = mk_cell_rendered(col, render_fn=vis.render, renders_row=vis.renders_row)
+      if render_fn:
+        cell_fn = mk_cell_rendered(col, render_fn=render_fn, renders_row=vis.renders_row)
       else:
         cell_fn = mk_cell_plain(col)
     col_headers.append(th)
@@ -423,15 +489,28 @@ def fmt_select_cols(schema:str, table:str, abbrs:TableAbbrs, path:str, cols:list
       cell_fn = mk_cl_wrapper(cell_fn, vis.cl)
     render_cell_fns.append(cell_fn)
 
+  if custom_names:
+    append_col_part(custom)
+    if counting and '--' in custom: column_parts.append('\n') # Terminate any trailing line comment before the count.
+    for idx, name in enumerate(custom_names, start=-len(custom_names)-int(counting)):
+      col_headers.append(Th(name))
+      render_cell_fns.append(mk_cell_plain(idx))
+
+  if counting:
+    append_col_part('COUNT(*)')
+    col_headers.append(Th('Count'))
+    render_cell_fns.append(lambda row: Td(cl='num', _=row[-1]))
+
   return ''.join(column_parts), ''.join(from_parts), col_headers, render_cell_fns
 
 
-def mk_cell_plain(col:Column) -> CellRenderFn:
+def mk_cell_plain(col:Column|int) -> CellRenderFn:
   '''
-  Create a cell value rendering function for the given column, with no join or render customization.
+  Render a schema column by name, or a computed column by result position.
   '''
+  key = col.name if isinstance(col, Column) else col
   def cell_plain(row:Row) -> Td:
-    val = row[col.name]
+    val = row[key]
     if val is None: return Td(cl='null', _='NULL')
     return Td(_=linkify(str(val)))
 
@@ -516,6 +595,20 @@ def try_vis_render(render_fn:ValRenderFn, val:Any, render_arg:Any) -> tuple[str,
 
 def dbview_ui_script() -> Script:
   return Script('''
+  function updateGroupOrder(input) {
+    if (input.form.elements.mode.value !== 'count') return;
+    const {order_by: order, custom} = input.form.elements;
+    const checked = Array.from(input.form.querySelectorAll('[data-group-key]:checked'));
+    const keys = checked.map(el => el.dataset.groupKey);
+    const width = checked.reduce((n, el) => n + Number(el.dataset.width), 0);
+    if (custom.value === custom.defaultValue) {
+      for (let i = 0; i !== Number(custom.dataset.numCols); i++) keys.push(width + i + 1);
+    }
+    const next = keys.length || custom.value.trim() ? [order.dataset.countOrder, ...keys].join(', ') : '';
+    if (!order.value || order.value === order.dataset.groupOrder) order.value = next;
+    order.dataset.groupOrder = next;
+  }
+
   function updateAllColCheckboxes(checked) {
     const checkboxes = document.querySelectorAll('.en-col input[type="checkbox"]');
     checkboxes.forEach(el => {

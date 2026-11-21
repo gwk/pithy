@@ -4,7 +4,7 @@
 Developer demo page for `pithy.web.dbview.DbView`, browsing an in-memory library catalog of authors and books.
 
 Each request builds a fresh in-memory database, so the page needs no setup and no request can affect another.
-DbView interpolates the `where` and `order_by` params into SQL; here the connection is query-only and private to the request.
+DbView accepts SQL expressions from the user. The connection here is query-only and private to the request.
 '''
 
 from collections.abc import Mapping
@@ -17,6 +17,7 @@ from starlette.requests import Request as StarletteRequest
 from ...html import A, Code, H1, Li, Main, P, Ul
 from ...sqlite import Conn, Row
 from ...sqlite.schema import Column, Schema, Table
+from ...url import fmt_url
 from ..dbview import DbView
 from ..dbview.vis import dt_split_wrap, Vis
 from ..errors import BadRequestError
@@ -92,7 +93,7 @@ class DevDbView(RoutableHandler):
   '''
   The DbView demo page.
 
-  DbView reads arbitrary query parameters (one `c-{column}` checkbox per column),
+  DbView reads table-specific query parameters for displayed columns and group keys,
   so this is a plain RoutableHandler rather than an Endpoint, which rejects undeclared params.
   '''
 
@@ -114,6 +115,9 @@ class DevDbView(RoutableHandler):
       Ul(
         Li(A(href='/dbview?table=books&limit=20', _='Books, 20 per page'),
           ': author names come from a foreign key subquery and link to the author row.'),
+        Li(A(href='/dbview?table=books&mode=count&g-author_id=on&limit=10', _='Book counts by author')),
+        Li(A(href=fmt_url('/dbview', table='books', mode='count', custom="strftime('%Y', added_at) AS year_added"),
+          _='Book counts by year added')),
         Li(A(href='/dbview?table=authors&limit=10', _='Authors, 10 per page'),
           ': the default order is by descending primary key.'),
         Li(A(href='/dbview?table=books&where=author_id+IS+NULL+OR+author_id+NOT+IN+(SELECT+id+FROM+authors)',
