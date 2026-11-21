@@ -530,7 +530,9 @@ def chart_figure(*,
   if isinstance(cl, str): _cl.append(cl)
   elif cl is not None: _cl.extend(cl)
   attrs_style = kw_attrs.pop('style', '')
-  style = f'{x.style()}{y.style()}{attrs_style}'
+  bar_series = series_by_kind.get('bar', [])
+  bar_style = f'--bar-series-count:{len(bar_series)};' if len(bar_series) > 1 else ''
+  style = f'{x.style()}{y.style()}{bar_style}{attrs_style}'
 
   chart = Figure(cl=_cl, style=style, **kw_attrs)
   chart.prepend_class('chart')

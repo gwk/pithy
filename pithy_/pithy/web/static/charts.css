@@ -22,31 +22,34 @@ figure.chart.categorical-numerical {
   --last-label-width: calc(0.707 * (var(--x-last-label-len) + 0.5em) * var(--tick-font-scale));
   /* "packed" indicates the width calculations for the minimum bar width, potentially overflowing into a scrollable area.
   The last half of the last bar can be wider if the slanted label is long. */
-  --packed-bar-step: 1rem; /* The minimum start-to-start distance between bars. */
+  --packed-bar-step: calc(1rem * var(--bar-series-count, 1)); /* Reserve room for each bar in a packed cluster. */
   --packed-bar-half: calc(0.5 * var(--packed-bar-step));
   --packed-last-half: max(var(--packed-bar-half), var(--last-label-width));
   --packed-bars-width: calc(var(--packed-bar-half) * (2*var(--nx) - 1) + var(--packed-last-half));
-  --packed-vis-width: calc(var(--packed-bars-width) + 1px);
+  --packed-vis-width: calc(var(--packed-bars-width) + var(--chart-bar-border-width));
   /* "stretched" indicates the width calculations for expanded bar widths, when the packed bars would not fill the view.
   As it turns out, the "stretched" bar width is always the true width,
   because it is derived from the 100% (parent) width of the view.
   It is the choice of vis-width between parent width vs the packed width that determines the scroll spill. */
   --vis-width: max(var(--packed-vis-width), 100%); /* The width of the vis area. */
-  --bars-width: calc(100% - 1px);
+  --bars-width: round(down, 100% - var(--chart-bar-border-width), 1px); /* Keep the final border inside the plot. */
   /* The "ideal" width of a bar (short last label), and the "spill" width of a bar (long last label). */
   --bar-half-ideal: calc(var(--bars-width) / (var(--nx) * 2));
   --bar-half-spill: calc((var(--bars-width) - var(--last-label-width)) / (var(--nx) * 2 - 1));
   --bar-half: min(var(--bar-half-ideal), var(--bar-half-spill));
   --bar-step: calc(2 * var(--bar-half)); /* Distance from start-to-start of adjacent bars. */
+  --cluster-gap: calc(-1 * var(--chart-bar-border-width)); /* Adjacent single bars share a border. */
+}
+
+figure.chart.categorical-numerical:has(.vis > .series.bar ~ .series.bar) {
+  --cluster-gap: var(--chart-bar-cluster-gap);
 }
 
 figure.chart.categorical-numerical :is(.ticks.x > div, .vis > .series.bar > div) {
-  /* Per-cluster positions, computed on the elements that define --i.
-  The bar step is generally fractional, so cluster starts are rounded to whole pixels
-  and the cluster width is derived from the rounded start of the next cluster.
-  This keeps the 1px gap between clusters exact instead of varying with pixel snapping. */
-  --cluster-start: round(1px + var(--i) * var(--bar-step), 1px);
-  --cluster-width: calc(round(1px + (var(--i) + 1) * var(--bar-step), 1px) - 1px - var(--cluster-start));
+  /* Snap category boundaries before applying the gap so fractional steps keep consistent spacing. */
+  --slot-start: round(var(--i) * var(--bar-step), 1px);
+  --cluster-start: calc(var(--slot-start) + round(down, max(0px, var(--cluster-gap)) / 2, 1px));
+  --cluster-width: calc(round((var(--i) + 1) * var(--bar-step), 1px) - var(--slot-start) - var(--cluster-gap));
 }
 
 figure.chart > .vis-row {
@@ -270,10 +273,11 @@ figure.chart.categorical-numerical .vis > .series.bar {
 figure.chart.categorical-numerical .vis > .series.bar > div {
   position: absolute;
   height: calc(100% * var(--v-size));
-  /* Sub-bar edges within the cluster are rounded the same way so that adjacent series bars share whole-pixel edges. */
-  --sub-start: round(var(--series-i) * var(--cluster-width) / var(--series-n), 1px);
-  --sub-end: round((var(--series-i) + 1) * var(--cluster-width) / var(--series-n), 1px);
-  width: calc(var(--sub-end) - var(--sub-start));
+  /* Measure each step between the starts of the borders. Neighboring bars paint the same border column. */
+  --sub-step: calc((var(--cluster-width) - var(--chart-bar-border-width)) / var(--series-n));
+  --sub-start: round(var(--series-i) * var(--sub-step), 1px);
+  --sub-end: round((var(--series-i) + 1) * var(--sub-step), 1px);
+  width: calc(var(--sub-end) - var(--sub-start) + var(--chart-bar-border-width));
   left: calc(var(--cluster-start) + var(--sub-start));
   bottom: calc(100% * var(--v-min));
   background-color: var(--series-color);
@@ -294,6 +298,7 @@ figure.chart {
   height: 100%;
   margin: 0;
   --chart-bar-border-width: 1px;
+  --chart-bar-cluster-gap: 8px;
   --chart-background-color: var(--bg-subtle, color-mix(in oklab, currentColor 6%, Canvas));
   --chart-grid-color: var(--tint-border, color-mix(in oklab, currentColor 15%, transparent));
   --chart-line-color: currentColor; /* Tick marks and bar borders. */
