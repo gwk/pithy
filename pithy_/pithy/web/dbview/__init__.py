@@ -2,7 +2,7 @@
 
 from collections import Counter
 from dataclasses import replace
-from sqlite3 import Error as SqliteError
+from sqlite3 import complete_statement, Error as SqliteError
 from typing import Any, Iterable
 from warnings import warn
 
@@ -160,20 +160,20 @@ class DbView:
     group_order = ''
     custom = params.get('custom', '').strip()
     custom_names:tuple[str,...] = ()
-    custom_error = ''
+    input_error = unterminated_sql_error(params)
 
     if nst := self.get_schema_table(params):
       table_name, schema, table = nst
       table_vis = self.vis[schema.name][table.name]
       abbrs = TableAbbrs(schema=schema.name, table=table.name, all_vis=table_vis.values())
 
-      if custom:
+      if custom and not input_error:
         # Let SQLite parse the projection and resolve its names, including quoted aliases and unaliased expressions.
         try:
           description = conn.run(f'SELECT {custom}\nFROM {table_name} AS {abbrs.table_abbr} LIMIT 0').description
           custom_names = tuple(col[0] for col in description)
         except (SqliteError, ValueError) as e:
-          custom_error = f'Invalid custom columns: {e}'
+          input_error = f'Invalid custom columns: {e}'
 
       en_col_names = {col.name for col in table.columns if prefix + col.name in params}
       if not en_col_names and not counting and not custom:
@@ -273,8 +273,8 @@ class DbView:
       Div(Input(type='submit', value='Run Query')),
     )
 
-    if custom_error:
-      div.append(Details(Summary('Error'), Pre(cl='detail', _=custom_error), open=''))
+    if input_error:
+      div.append(Details(Summary('Error'), Pre(cl='detail', _=input_error), open=''))
     elif table_name:
       assert schema
       assert table
@@ -328,7 +328,9 @@ class DbView:
       group_clause = f'\nGROUP BY {keys}'
       order_by = order_by or f'{count_order}, {keys}'
     distinct_clause = (' DISTINCT' if distinct else '')
-    where_clause = f'\nWHERE {where}' if where else ''
+    where_clause = f'\nWHERE ({where}\n)' if where else ''
+    #^ The parentheses confine the raw SQL to a single expression, so that it cannot add clauses or comment out what follows.
+    #^ The newline terminates a trailing line comment.
     order_by_clause = f'\nORDER BY {order_by}' if order_by else ''
 
     unpaged_query = f'SELECT{distinct_clause}{columns_part}{from_clause}{where_clause}{group_clause}'
@@ -409,6 +411,19 @@ def fmt_group_keys(abbr:str, fields:Iterable[FieldPath], table_vis:dict[str,Vis]
     width += 2 if table_vis[field[-1]].key else 1 # A lookup also projects its display value.
   keys.extend(str(width + i) for i in range(1, num_custom + 1))
   return ', '.join(keys)
+
+
+def unterminated_sql_error(params:QueryParams) -> str:
+  '''
+  Return an error message if a raw SQL parameter leaves a comment, string or quoted name open.
+
+  SQLite accepts an unterminated block comment and treats it as running to the end of the statement,
+  so such a parameter would otherwise silently remove the rest of the generated query, including the LIMIT clause.
+  '''
+  for name, label in [('custom', 'Custom'), ('where', 'Where'), ('order_by', 'Order by')]:
+    if not complete_statement(params.get(name, '') + '\n;'):
+      return f'Invalid input: {label} has an unterminated comment, string or quoted name.'
+  return ''
 
 
 def int_param(params:QueryParams, name:str, *, default:int, min:int) -> int:

@@ -54,3 +54,17 @@ utest_val('Error', render(custom='strftime(').find('summary').text)
 # Duplicate output names still refer to distinct values in the result row.
 view = render(mode='rows', custom='id+1 AS id', where='b.id=1', **{'c-id': 'on'})
 utest_val(['1', '2'], [cell.text for cell in view.find_all('td')])
+
+
+# Raw SQL fragments cannot comment out or extend the generated query.
+utest(('1 result.', [['89']]), page, where='1 -- c')
+utest(('1-1 of 89 results.', [['1813']]), page, mode='rows', custom='year -- c', where='1 -- c', order_by='id', limit='1')
+utest(('2-2 of 71 groups.', [['1869', '3']]), page, custom='year -- c', limit='1', offset='1')
+for where in ['1 /* c', '1 LIMIT 5', '1 GROUP BY year']:
+  utest_val('Error', [el.text for el in render(where=where).find_all('summary')][-1], where)
+
+# SQLite would accept an unterminated block comment and drop the rest of the query, including the limit.
+for name in ['custom', 'where', 'order_by']:
+  utest_val(['Error'], [el.text for el in render(**{name: '1 /* c'}).find_all('summary')], name)
+utest(('1-1 of 89 results.', [['1813', '/*']]), page, mode='rows', custom="year /* c */, '/*' -- /*",
+  order_by='id /* c */', limit='1')
