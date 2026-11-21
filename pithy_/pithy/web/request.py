@@ -179,7 +179,7 @@ class Request:
       case 'multipart/form-data':
         data = self.parse_multipart(max_bytes=max_bytes)
       case _:
-        raise ResponseError(status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE, reason=f'Unsupported media type: {self.media_type!r}.')
+        raise ResponseError(status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE, detail=f'Unsupported media type: {self.media_type!r}.')
     return {body_field: data} if body_field else data
 
 
@@ -189,7 +189,7 @@ class Request:
       raise ValueError(f'parse_multipart: expected media type multipart/form-data; received: {self.media_type!r}')
     _, options = parse_options_header(self.content_type)
     boundary = options.get('boundary', '')
-    if not boundary: raise BadRequestError('parse_multipart: missing boundary parameter in Content-Type header')
+    if not boundary: raise BadRequestError('parse_multipart: missing boundary parameter in Content-Type header.')
     body = self.read_body(max_bytes=max_bytes)
     result:dict[str,MultipartVal|list[MultipartVal]] = {}
     # Setting spool_limit and memory_limit to the body size keeps all parts in memory without tripping either limit,
@@ -198,10 +198,10 @@ class Request:
       memory_limit=len(body))
     try:
       for part in parser:
-        if part.name is None: raise BadRequestError('parse_multipart: part missing name parameter')
+        if part.name is None: raise BadRequestError('parse_multipart: part missing name parameter.')
         if part.filename is None: # Text field.
           try: val = part.value
-          except (UnicodeDecodeError, LookupError) as e: raise BadRequestError(f'parse_multipart: field value: {e}') from e
+          except (UnicodeDecodeError, LookupError) as e: raise BadRequestError(f'parse_multipart: field value: {e}.') from e
           _add_to_param_dict(result, part.name, val)
         elif part.filename == '': continue # File input was left empty; skip it.
         else:
@@ -212,7 +212,7 @@ class Request:
             content_type=part.content_type,
           ))
     except MultipartError as e:
-      raise BadRequestError(f'parse_multipart: {e}') from e
+      raise BadRequestError(f'parse_multipart: {e}.') from e
     return result
 
 
@@ -235,7 +235,7 @@ class Request:
     body = self.read_body(max_bytes=max_bytes)
     try: return parse_json(decode_or_bad_request(body, desc='parse_json: body'))
     except JSONDecodeError as e:
-      raise BadRequestError(f'Invalid JSON in request body: {e}') from e
+      raise BadRequestError(f'Invalid JSON in request body: {e}.') from e
 
 
   def allow_methods(self, *methods:str) -> None:

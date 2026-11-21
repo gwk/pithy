@@ -31,7 +31,7 @@ _context_keywords_ = ['content type', 'error body', 'error page', 'html', 'json'
 type ErrorRenderer = Callable[[Request,ResponseError],Response]
 '''
 Build the complete response for a ResponseError raised while handling `request`.
-The status, reason and headers of the error must be preserved; `build_error_response` does this.
+The status and headers of the error must be preserved; `build_error_response` does this.
 '''
 
 
@@ -86,19 +86,25 @@ def path_extension(path:str) -> str:
 
 
 def render_error_text(request:Request, error:ResponseError) -> Response:
-  'Render an error as a plain text line of the form `404: Not Found.`'
-  body = f'{error.status.value}: {error_reason(error)}\n'
+  'Render an error as plain text with the status code followed by the detail or status phrase.'
+  body = f'{error.status.value}: {error.detail_or_phrase}\n'
   return build_error_response(request, error, body=body, media_type='text/plain')
 
 
 def render_error_html(request:Request, error:ResponseError) -> Response:
-  'Render an error as a minimal HTML page, or as a bare paragraph for an htmx request, as indicated by the HX-Request header.'
-  reason = html_escape(error_reason(error), quote=False) # Escape the reason to prevent cross-site scripting attacks.
+  '''
+  Render an error as a minimal HTML page, or as a bare paragraph for an htmx request, as indicated by the HX-Request header.
+  The detail is escaped and its line breaks become `<br>` elements.
+  Other whitespace is subject to normal HTML presentation, so indentation and runs of spaces collapse.
+  '''
+  detail = html_escape(error.detail_or_phrase, quote=False)
+  detail = detail.replace('\r\n', '<br>').replace('\r', '<br>').replace('\n', '<br>')
+  #^ Elements need no stylesheet, so the breaks survive a strict Content-Security-Policy and an htmx swap into any page.
   code = error.status.value
   if request.headers.get('hx-request') == 'true':
-    body = f'<p>{code}: {reason}</p>\n'
+    body = f'<p>{code}: {detail}</p>\n'
   else:
-    body = error_html_format.format(code=code, phrase=error.status.phrase, reason=reason)
+    body = error_html_format.format(code=code, phrase=error.status.phrase, detail=detail)
   return build_error_response(request, error, body=body, media_type='text/html')
 
 
@@ -106,10 +112,10 @@ def render_error_problem_json(request:Request, error:ResponseError) -> Response:
   '''
   Render an error as an RFC 9457 Problem Details object.
   `type` is omitted, which the RFC defines as `about:blank`, so `title` is the status phrase.
-  `detail` carries the reason verbatim when one was given.
+  `detail` is included when the error supplies it.
   '''
   problem:dict[str,object] = {'status': error.status.value, 'title': error.status.phrase}
-  if error.reason: problem['detail'] = error.reason
+  if error.detail: problem['detail'] = error.detail
   body = render_json(problem, indent=None) + '\n'
   return build_error_response(request, error, body=body, media_type=problem_json_media_type)
 
@@ -129,19 +135,12 @@ Applications extend the mapping rather than mutate it: `{**default_error_rendere
 
 def build_error_response(request:Request, error:ResponseError, *, body:str, media_type:str) -> Response:
   '''
-  Build the Response for an error from a rendered string body, preserving the error's status, reason and headers.
+  Build the Response for an error from a rendered string body, preserving the error's status and headers.
   The body and Content-Type are omitted when `may_send_body` forbids a body, e.g. for HEAD requests.
   '''
   if not may_send_body(request.method, error.status):
-    return Response(error.status, reason=error.reason, headers=error.headers)
-  return Response(error.status, reason=error.reason, headers=error.headers, body=body, media_type=media_type)
-
-
-def error_reason(error:ResponseError) -> str:
-  'The reason for display: the error reason or else the status phrase, ending with terminal punctuation.'
-  reason = error.reason or error.status.phrase
-  if not reason.endswith(('.', '!', '?')): reason += '.'
-  return reason
+    return Response(error.status, headers=error.headers)
+  return Response(error.status, headers=error.headers, body=body, media_type=media_type)
 
 
 def bare_media_type(media_type:str) -> str:
@@ -158,7 +157,7 @@ error_html_format = '''\
   <title>{code} {phrase}</title>
 </head>
 <body>
-  <p>{code}: {reason}</p>
+  <p>{code}: {detail}</p>
 </body>
 </html>
 '''

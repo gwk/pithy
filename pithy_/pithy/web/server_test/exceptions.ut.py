@@ -83,6 +83,7 @@ class ServerExceptionTestApp(WebApp):
       case '/raise': raise RuntimeError('handler failed')
       case '/raise-not-implemented': raise NotImplementedError('not yet')
       case '/raise-not-implemented-empty': raise NotImplementedError
+      case '/multiline-detail': raise BadRequestError('Choose a project.\r\nProjet préféré')
       case '/raise-bad-request': raise BadRequestError('bad input')
       case '/error-hook-raises' | '/error-hook-defers': raise BadRequestError('bad input')
       case '/raise-bad-request.json' | '/raise-bad-request.css': raise BadRequestError('bad input')
@@ -258,7 +259,7 @@ def test_server_exceptions() -> None:
     response = requests.get(f'{base_url}/ok', headers={'Connection': 'close'}, timeout=2)
     utest('no-cache, no-store, must-revalidate', response.headers.get, 'cache-control')
     utest((200, None, 'finished'), get_status_hooks, base_url, '/ok') # A normal response passes through finish_response only.
-    # NotImplementedError: 501 through the error hook, with a fixed reason that does not leak the exception message.
+    # NotImplementedError: 501 through the error hook, without exposing the exception message.
     status, body = get_status_body(base_url, '/raise-not-implemented')
     utest(501, int, status)
     utest(True, lambda b: 'Not Implemented' in b and 'not yet' not in b, body)
@@ -266,7 +267,11 @@ def test_server_exceptions() -> None:
     utest((200, 'ok'), get_status_body, base_url, '/ok')
     utest((501, 'Not Implemented', 'finished'), get_status_hooks, base_url, '/raise-not-implemented-empty')
     utest((200, 'ok'), get_status_body, base_url, '/ok')
-    # BadRequestError (a ResponseError): 400 through the error hook, with a plain text body containing the reason.
+    # A detail with line breaks and non-ASCII text goes to the body; the status line carries the standard phrase.
+    response = requests.get(f'{base_url}/multiline-detail', timeout=2)
+    utest_val((400, 'Bad Request'), (response.status_code, response.reason))
+    utest_val('400: Choose a project.\r\nProjet préféré\n', response.text)
+    # BadRequestError passes through the error hook with the detail in the plain text body.
     status, body = get_status_body(base_url, '/raise-bad-request')
     utest(400, int, status)
     utest(True, lambda b: 'bad input' in b, body)
@@ -274,12 +279,12 @@ def test_server_exceptions() -> None:
     utest((200, 'ok'), get_status_body, base_url, '/ok')
     # An app hook that raises or defers falls through to the plain text renderer, keeping the status; finish still runs.
     for path in ('/error-hook-raises', '/error-hook-defers'):
-      utest((400, 'text/plain;charset=utf-8', '400: bad input.\n', None, 'finished'), get_error_details, base_url, path)
+      utest((400, 'text/plain;charset=utf-8', '400: bad input\n', None, 'finished'), get_error_details, base_url, path)
     utest((200, 'ok'), get_status_body, base_url, '/ok')
     # The path extension selects the renderer: JSON for .json, plain text for any file-like extension.
     utest((400, 'application/problem+json', '{"detail":"bad input","status":400,"title":"Bad Request"}\n', 'Bad Request', 'finished'),
       get_error_details, base_url, '/raise-bad-request.json')
-    utest((400, 'text/plain;charset=utf-8', '400: bad input.\n', 'Bad Request', 'finished'),
+    utest((400, 'text/plain;charset=utf-8', '400: bad input\n', 'Bad Request', 'finished'),
       get_error_details, base_url, '/raise-bad-request.css')
     utest((200, 'ok'), get_status_body, base_url, '/ok')
     # BodyTooLargeError: 413 through the error hook with connection close; a small body still succeeds.

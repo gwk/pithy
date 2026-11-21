@@ -245,13 +245,13 @@ class DbView:
     except KeyError: return None
 
     try: schema_name, table_name = sql_parse_schema_table(full_name)
-    except ValueError as e: raise HTTPException(400, f'invalid table name: {full_name!r} ({e})')
+    except ValueError as e: raise HTTPException(400, f'Invalid table name: {full_name!r} ({e}).')
 
     try: schema = self.schemas[schema_name]
-    except KeyError: raise HTTPException(400, f'invalid schema: {schema_name!r}')
+    except KeyError: raise HTTPException(400, f'Invalid schema: {schema_name!r}.')
 
     try: table = schema.tables_dict[table_name]
-    except KeyError: raise HTTPException(400, f'invalid table: {table_name!r}')
+    except KeyError: raise HTTPException(400, f'Invalid table: {table_name!r}.')
 
     return qqe(schema.name, table.name), schema, table
 
@@ -352,8 +352,8 @@ def int_param(params:QueryParams, name:str, *, default:int, min:int) -> int:
   raw = params.get(name, '')
   if not raw: return default
   try: val = int(raw)
-  except ValueError: raise HTTPException(400, f'invalid {name}: {raw!r}')
-  if val < min: raise HTTPException(400, f'invalid {name}: {val}; must be at least {min}')
+  except ValueError: raise HTTPException(400, f'Invalid {name}: {raw!r}.')
+  if val < min: raise HTTPException(400, f'Invalid {name}: {val}; must be at least {min}.')
   return val
 
 

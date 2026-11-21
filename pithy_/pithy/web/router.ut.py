@@ -407,7 +407,7 @@ def _() -> None:
     request = Request(method=method, scheme='http', host='localhost', port=80, raw_path=path, query_str='', headers={},
       client_addr=('127.0.0.1', 0), content_length=None, is_authenticated=auth.is_authenticated, privileges=auth.privileges)
     try: _authorized_handler(dispatcher, request)
-    except ResponseError as exc: return (exc.status.value, exc.reason)
+    except ResponseError as exc: return (exc.status.value, exc.detail)
     return (200, '')
 
   hidden = (401, 'Authentication required.')

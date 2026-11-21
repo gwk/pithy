@@ -152,7 +152,7 @@ def test_incomplete_timeout() -> None:
         data = prefix + partial
         records, response = connection_logs(data, enabled=enabled, timeout=True)
         utest_val(False, 'SECRET_SENTINEL' in repr(records))
-        utest(bool(partial), response.endswith, b'Request Timeout', _utest_label=repr(response))
+        utest(bool(partial), response.endswith, b'Request Timeout.', _utest_label=repr(response))
         # A bare 408; an idle timeout gets nothing.
         failures = [r for r in records if r['_'] == 'protocol_failure']
         utest(1 if partial else 0, len, failures)
@@ -313,6 +313,14 @@ def test_application_exception_context() -> None:
   records, _ = connection_logs(raw_request(b'/raise?x=1'), enabled=False)
   utest_val([('GET', '/raise', True)], [(r['method'], r['path'], 'RuntimeError' in str(r['exc']))
     for r in records if r['_'] == 'Unhandled application exception.'])
+
+
+@utest_run
+def test_expect_continue_status_lines() -> None:
+  'Send the standard reason phrase on the informational response and on the final response.'
+  data = b'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\nbody'
+  _, response = connection_logs(data, enabled=False, app=CatchApp())
+  utest(True, response.startswith, b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n', _utest_label=repr(response))
 
 
 @utest_run

@@ -153,7 +153,7 @@ class _ResponseSend:
   @classmethod
   def frame(cls, conn:_Conn, response:Response, method:str, *, chunk_size:int, timeout:float, min_rate:float) -> _ResponseSend:
     'Frame the response head. The body is framed after the head is sent, so that a framing error follows a sent status.'
-    event = h11_Response(status_code=response.status.value, headers=response.headers_bytes_list(), reason=response.reason)
+    event = h11_Response(status_code=response.status.value, headers=response.headers_bytes_list(), reason=response.status.phrase)
     head = conn.h11_conn.send(event)
     body = response.body if may_send_body(method, response.status) else None
     file = body if isinstance(body, BufferedReader) else None
@@ -1452,12 +1452,11 @@ class WebServer:
       except ResponseError as exc:
         response = self._error_response(conn, request, exc)
       except BodyTooLargeError:
-        response = self._error_response(conn, request, ResponseError(HTTPStatus.CONTENT_TOO_LARGE, 'Content Too Large'))
+        response = self._error_response(conn, request, ResponseError(HTTPStatus.CONTENT_TOO_LARGE))
         #^ The unread remainder of the body forces a connection close below.
       except NotImplementedError as exc:
         logE('Not implemented.', exc=exc, client_addr=conn.client_addr, method=method, path=request.raw_path)
-        response = self._error_response(conn, request, ResponseError(HTTPStatus.NOT_IMPLEMENTED, 'Not Implemented'))
-        #^ The fixed reason does not leak the exception message.
+        response = self._error_response(conn, request, ResponseError(HTTPStatus.NOT_IMPLEMENTED))
       if response.status == HTTPStatus.UNAUTHORIZED and 'www-authenticate' not in response.headers:
         if challenge := app.www_authenticate_for(request): response.headers['www-authenticate'] = challenge
       original_body = response.body
@@ -1507,8 +1506,8 @@ class WebServer:
 
 
   def _bare_response(self, status:HTTPStatus, *, method:str) -> Response:
-    'Return a plain text response containing the standard reason phrase, without consulting the app.'
-    body = status.phrase if may_send_body(method, status) else None
+    'Return a plain text response containing the standard reason phrase as a sentence, without consulting the app.'
+    body = f'{status.phrase}.' if may_send_body(method, status) else None
     return Response(status, body=body, media_type='text/plain')
 
 
@@ -1545,7 +1544,8 @@ class WebServer:
 
 
   def _send_informational_response(self, h11_conn:h11_Connection, socket:Socket, response:Response) -> None:
-    event = h11_InformationalResponse(status_code=response.status.value, headers=response.headers_bytes_list())
+    event = h11_InformationalResponse(status_code=response.status.value, reason=response.status.phrase,
+      headers=response.headers_bytes_list())
     socket.sendall(h11_conn.send(event))
 
 
@@ -1566,7 +1566,8 @@ class WebServer:
         send.send_blocking() # Keep original-body cleanup with this worker even if the rejected client is slow.
         return
       try:
-        event = h11_Response(status_code=response.status.value, headers=response.headers_bytes_list(), reason=response.reason)
+        event = h11_Response(status_code=response.status.value, reason=response.status.phrase,
+          headers=response.headers_bytes_list())
         stream = _StreamSend(conn, response.body, conn.h11_conn.send(event), int(response.status),
           monotonic() + cfg.stream_max_duration, method=method,
           path=conn.worker_state.path if conn.worker_state is not None else '')

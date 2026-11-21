@@ -160,7 +160,7 @@ class SameOriginCheck:
     i.e. Sec-Fetch-Mode is 'navigate' and Sec-Fetch-Dest is 'document'. Browsers send these headers even when Origin
     is omitted. The exemption admits links from other sites and redirects back from sign-in providers;
     such navigations carry no body and must be free of side effects. Cross-site frames, subresources and fetches are refused.
-  The Origin and Sec-Fetch-Site checks raise ForbiddenError with a reason naming the failed check.
+  The Origin and Sec-Fetch-Site checks raise ForbiddenError with detail naming the failed check.
   An application that must accept cross-site posts, e.g. a payment callback, should exempt those paths before calling this.
   '''
 

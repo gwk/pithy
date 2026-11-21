@@ -5,8 +5,8 @@ from json import loads
 
 from pithy.web.app import WebApp
 from pithy.web.errorrender import (bare_media_type, default_error_extension_media_types, default_error_media_type,
-  default_error_renderers, error_media_type_for_path, error_reason, path_extension, render_error_html,
-  render_error_problem_json, render_error_text)
+  default_error_renderers, error_media_type_for_path, path_extension, render_error_html, render_error_problem_json,
+  render_error_text)
 from pithy.web.errors import BadRequestError, MethodNotAllowedError, NotFoundError, ResponseError
 from pithy.web.request import Request
 from pithy.web.response import Response
@@ -19,29 +19,29 @@ def _request(method:str='GET') -> Request:
 
 
 @utest_run
-def test_reason() -> None:
-  utest('Not Found.', error_reason, NotFoundError())
-  utest('Unknown parameter.', error_reason, BadRequestError('Unknown parameter'))
-  utest('Unknown parameter.', error_reason, BadRequestError('Unknown parameter.'))
-  utest('Really?', error_reason, BadRequestError('Really?'))
-
-
-@utest_run
 def test_text() -> None:
   response = render_error_text(_request(), BadRequestError('bad input'))
   utest_val(HTTPStatus.BAD_REQUEST, response.status)
-  utest_val('bad input', response.reason)
-  utest_val(b'400: bad input.\n', response.body)
+  utest_val(b'400: bad input\n', response.body) # The detail is verbatim: no period is added.
   utest_val('text/plain;charset=utf-8', response.headers['content-type'])
+  utest_val(b'400: Bad Request.\n', render_error_text(_request(), BadRequestError('')).body)
 
 
 @utest_run
 def test_html() -> None:
   response = render_error_html(_request(), BadRequestError('<script>'))
   assert isinstance(response.body, bytes)
-  utest_val(True, b'<p>400: &lt;script&gt;.</p>' in response.body, desc='escaped reason')
+  utest_val(True, b'<p>400: &lt;script&gt;</p>' in response.body, desc='escaped detail')
   utest_val(True, b'<title>400 Bad Request</title>' in response.body, desc='title')
   utest_val('text/html;charset=utf-8', response.headers['content-type'])
+
+  # Line breaks become elements after escaping, so markup in the detail stays inert. An empty detail shows the phrase.
+  multiline = render_error_html(_request(), BadRequestError('One.\r\nTwo.\n<br>\rThree.'))
+  assert isinstance(multiline.body, bytes)
+  utest_val(True, b'<p>400: One.<br>Two.<br>&lt;br&gt;<br>Three.</p>' in multiline.body, desc='line breaks')
+  empty = render_error_html(_request(), BadRequestError(''))
+  assert isinstance(empty.body, bytes)
+  utest_val(True, b'<p>400: Bad Request.</p>' in empty.body, desc='empty detail')
 
 
 @utest_run
@@ -54,6 +54,10 @@ def test_problem_json() -> None:
   detailed = render_error_problem_json(_request(), BadRequestError('bad input'))
   assert isinstance(detailed.body, bytes)
   utest({'detail': 'bad input', 'status': 400, 'title': 'Bad Request'}, loads, detailed.body)
+
+  empty = render_error_problem_json(_request(), BadRequestError(''))
+  assert isinstance(empty.body, bytes)
+  utest({'status': 400, 'title': 'Bad Request'}, loads, empty.body) # An empty detail is omitted.
 
 
 @utest_run
@@ -161,5 +165,6 @@ def test_htmx_fragment() -> None:
   request = _request()
   request.headers['hx-request'] = 'true'
   response = render_error_html(request, BadRequestError('bad input'))
-  utest_val(b'<p>400: bad input.</p>\n', response.body)
+  utest_val(b'<p>400: bad input</p>\n', response.body)
   utest_val('text/html;charset=utf-8', response.headers['content-type'])
+  utest_val(b'<p>400: One.<br>Two.</p>\n', render_error_html(request, BadRequestError('One.\nTwo.')).body)

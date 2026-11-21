@@ -49,15 +49,13 @@ class Response():
   '''
 
   status:HTTPStatus
-  reason:str
   headers:ResponseHeadersDict
   body:BinaryResponseBody
 
-  def __init__(self, status:HTTPStatus=HTTPStatus.OK, *, reason:str='', headers:ResponseHeadersDict|None=None,
+  def __init__(self, status:HTTPStatus=HTTPStatus.OK, *, headers:ResponseHeadersDict|None=None,
    body:ResponseBody|None=None, media_type:str='', last_modified:float=0.0) -> None:
 
     self.status = status
-    self.reason = reason
 
     if headers is None: headers = {}
     else:
@@ -153,29 +151,29 @@ html_media_type = 'text/html'
 class CsvResponse(Response):
   'A Response subclass for CSV responses. `head` and `rows` are rendered to CSV text.'
 
-  def __init__(self, *, head:Sequence[str]|None, rows:Iterable[Sequence], status:HTTPStatus=HTTPStatus.OK, reason:str='',
+  def __init__(self, *, head:Sequence[str]|None, rows:Iterable[Sequence], status:HTTPStatus=HTTPStatus.OK,
    headers:ResponseHeadersDict|None=None, last_modified:float=0.0, quoting:Quoting|None=None) -> None:
     '''
     `head` is a sequence of column names, or None to omit the header row.
     `rows` is an iterable of sequences of row values.
     '''
-    super().__init__(status=status, reason=reason, headers=headers, body=render_csv(quoting=quoting, header=head, rows=rows),
+    super().__init__(status=status, headers=headers, body=render_csv(quoting=quoting, header=head, rows=rows),
      media_type='text/csv', last_modified=last_modified)
 
 
 class HtmlResponse(Response):
   'A Response subclass for HTML responses.'
 
-  def __init__(self, body:Mu|str|None, *, status:HTTPStatus=HTTPStatus.OK, reason:str='', headers:ResponseHeadersDict|None=None,
+  def __init__(self, body:Mu|str|None, *, status:HTTPStatus=HTTPStatus.OK, headers:ResponseHeadersDict|None=None,
    last_modified:float=0.0) -> None:
-    super().__init__(status=status, reason=reason, headers=headers, body=body, media_type=html_media_type,
+    super().__init__(status=status, headers=headers, body=body, media_type=html_media_type,
      last_modified=last_modified)
 
 
 class HtmxResponse(HtmlResponse):
   'A Response subclass for one or more HTMX fragments.'
 
-  def __init__(self, *content:MuChildLax, status:HTTPStatus=HTTPStatus.OK, reason:str='',
+  def __init__(self, *content:MuChildLax, status:HTTPStatus=HTTPStatus.OK,
    headers:ResponseHeadersDict|None=None, last_modified:float=0.0, cache:bool=False, hx_push:str='', hx_refresh:bool=False,
    hx_redirect:str='', hx_location:str='', hx_trigger:str|Mapping[str,Any]='', fake_latency:float=0.0) -> None:
     '''
@@ -203,7 +201,7 @@ class HtmxResponse(HtmlResponse):
       if body: raise ValueError(f'{status} response must not have a body.')
       body = None
 
-    super().__init__(body, status=status, reason=reason, headers=headers, last_modified=last_modified)
+    super().__init__(body, status=status, headers=headers, last_modified=last_modified)
 
 
 class JsonResponse(Response):
@@ -212,7 +210,7 @@ class JsonResponse(Response):
   The `body` value is serialized with `render_json`, unless `prerendered` is true, in which case it must be a JSON string.
   '''
 
-  def __init__(self, body:object, *, status:HTTPStatus=HTTPStatus.OK, reason:str='', headers:ResponseHeadersDict|None=None,
+  def __init__(self, body:object, *, status:HTTPStatus=HTTPStatus.OK, headers:ResponseHeadersDict|None=None,
    last_modified:float=0.0, prerendered:bool=False) -> None:
 
     if prerendered:
@@ -220,27 +218,27 @@ class JsonResponse(Response):
       json_body = body
     else:
       json_body = render_json(body)
-    super().__init__(status=status, reason=reason, headers=headers, body=json_body, media_type='application/json',
+    super().__init__(status=status, headers=headers, body=json_body, media_type='application/json',
      last_modified=last_modified)
 
 
 class RedirectResponse(Response):
   'A Response subclass that redirects the client to `url` via the Location header.'
 
-  def __init__(self, url:str, *, status:HTTPStatus=HTTPStatus.TEMPORARY_REDIRECT, reason:str='',
+  def __init__(self, url:str, *, status:HTTPStatus=HTTPStatus.TEMPORARY_REDIRECT,
    headers:ResponseHeadersDict|None=None) -> None:
 
     if not (300 <= status < 400): raise ValueError(f'Redirect status must be 3xx: {status}.')
     headers = {**headers} if headers else {}
     if 'location' in headers: raise ValueError('Redirect headers must not contain "location".')
     headers['location'] = url_quote(url, safe=":/%#?=@[]!$&'()*+,;")
-    super().__init__(status=status, reason=reason, headers=headers)
+    super().__init__(status=status, headers=headers)
 
 
 class TextResponse(Response):
   'A Response subclass for plain text responses.'
 
-  def __init__(self, body:str, *, status:HTTPStatus=HTTPStatus.OK, reason:str='', headers:ResponseHeadersDict|None=None,
+  def __init__(self, body:str, *, status:HTTPStatus=HTTPStatus.OK, headers:ResponseHeadersDict|None=None,
    last_modified:float=0.0) -> None:
-    super().__init__(status=status, reason=reason, headers=headers, body=body, media_type='text/plain',
+    super().__init__(status=status, headers=headers, body=body, media_type='text/plain',
      last_modified=last_modified)
