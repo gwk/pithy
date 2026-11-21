@@ -1223,9 +1223,9 @@ class Label(HtmlFlow, HtmlInteractive, HtmlPalpable, HtmlPhrasing, HtmlPhrasingP
 @_tag
 class Legend(HtmlPhrasingParent):
   '''
-  Represents a caption for the content of its parent <fieldset>.
+  Represents a caption for the content of its parent <fieldset>, or the label of its parent <optgroup>.
 
-  Contexts for use: As the first child of a fieldset element.
+  Contexts for use: As the first child of a fieldset element, As the first child of an optgroup element.
   '''
 
 
@@ -1425,9 +1425,11 @@ class Optgroup(HtmlNode):
   Creates a grouping of options within a <select> element.
 
   Content model:
-    Zero or more option and script-supporting elements: None.
+    Zero or one legend element followed by zero or more option and script-supporting elements: None.
 
-  Contexts for use: As a child of a select element.
+  A legend child supplies the group label in a customizable select; the `label` attribute serves native selects.
+
+  Contexts for use: As a child of a select element, As a child of a div element that is a descendant of a select element.
   '''
 
   def __call__(self, *options:Any) -> Self:
@@ -1639,7 +1641,12 @@ class Select(HtmlFlow, HtmlInteractive, HtmlPalpable, HtmlPhrasing):
     Listed, labelable, submittable, resettable, and autocapitalize-inheriting form-associated element: None.
 
   Content model:
-    Zero or more option, optgroup, and script-supporting elements: None.
+    Zero or one button element if the select is a drop-down box,
+    followed by zero or more option, optgroup, hr, div and script-supporting elements: None.
+
+  The button and div children belong to a customizable select, which is styled with `appearance: base-select`.
+  The button replaces the default one and can contain a selectedcontent element; the divs group and lay out the options.
+  Older HTML parsers drop both.
 
   Contexts for use: Phrasing.
   '''
@@ -1722,6 +1729,18 @@ class Select(HtmlFlow, HtmlInteractive, HtmlPalpable, HtmlPhrasing):
       else:
         o.attrs.pop('selected', None)
     if not found and value is not None: raise ValueError(f'Option with value {value!r} not found in Select.')
+
+
+@_tag
+class Selectedcontent(HtmlPhrasing):
+  '''
+  Displays a clone of the selected option's content inside the button of a customizable select.
+
+  Content model:
+    Nothing: the browser replaces any content with the clone.
+
+  Contexts for use: As a descendant of the button that is the first child of a select element.
+  '''
 
 
 @_tag

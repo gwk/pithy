@@ -94,6 +94,7 @@ phrasing_tags = frozenset({
   'samp',
   'script',
   'select',
+  'selectedcontent',
   'slot',
   'small',
   'span',
