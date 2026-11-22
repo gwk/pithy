@@ -98,3 +98,4 @@ Automation can await the `window.pithyDevTests` promise on that page; `dev/tests
 
 The page runs style checks in a scratch frame, then each fixture page in `dev/static/tests/` in its own frame.
 Add a fixture page by loading `suite.js` in it and listing it in `fixture_pages` in `dev/tests.py`.
+Put its checks in a separate script file, because the dev app's Content-Security-Policy refuses inline scripts.
