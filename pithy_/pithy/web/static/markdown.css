@@ -147,7 +147,8 @@ A marked line includes the runs within it. Emphasis that is not marked is only c
 .md-highlight .md-quote { color: var(--md-marker); }
 .md-highlight .md-code { color: var(--md-code); }
 .md-highlight > .md-code { background-color: var(--tint-subtle, transparent); }
-.md-highlight .md-em { color: var(--md-em); }
+/* Emphasis and strong emphasis share one color; the face tells them apart. */
+.md-highlight :is(.md-em, .md-strong) { color: var(--md-em); }
 .md-highlight .md-strike { text-decoration: line-through; }
 .md-highlight .md-link { color: var(--md-link); }
 .md-highlight .md-url { color: var(--md-marker); text-decoration: underline; }
