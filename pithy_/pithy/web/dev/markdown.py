@@ -65,7 +65,6 @@ def markdown_editor(*, markdown:str|None, auto_resize:bool=False) -> HtmlNode:
   # so the browser's textarea keeps its text, selection and undo history.
   el['hx-morph-skip-children'] = ''
   el['attachments'] = attachments_field
-  el['real-bold'] = ''
   if auto_resize: el['auto-resize'] = ''
   if markdown is not None:
     el.append(TextArea(markdown, id='markdown-text', name='markdown', aria_label='Markdown editor')

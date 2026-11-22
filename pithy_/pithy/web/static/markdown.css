@@ -6,7 +6,7 @@ Styles for Markdown syntax coloring and the `markdown-editor` element defined by
 The editor is a textarea with a syntax coloring layer drawn over it.
 The textarea text is transparent; the layer shows the same characters in the same positions.
 Every rule below that affects glyph positions must apply identically to both, so they share one rule.
-Coloring must preserve text metrics. The experimental real-bold mode checks the layout before keeping a different weight.
+Coloring must preserve text metrics. markdown.js checks the layout before keeping the bold weight on any text.
 
 The host is the scroll container and both children grow to the full text height.
 The textarea therefore never scrolls on its own, and no scroll synchronization is needed.
@@ -137,10 +137,9 @@ markdown-editor > .md-attachments {
 /* Bold faces can have different glyph widths, particularly in fallback fonts; a stroke emboldens without affecting layout. */
 .md-highlight :is(.md-heading, .md-table-head, .md-strong) { -webkit-text-stroke: 0.035em currentColor; }
 
-markdown-editor[real-bold] > .md-highlight .md-strong[data-md-bold] {
-  font-weight: 700;
-  -webkit-text-stroke: 0 currentColor;
-}
+/* markdown.js marks the lines and runs where the bold face preserves the layout. A marked line includes the runs within it. */
+.md-highlight [data-md-face] { font-weight: 700; }
+.md-highlight :is([data-md-face], [data-md-face] .md-strong) { -webkit-text-stroke: 0 currentColor; }
 
 .md-highlight .md-heading { color: var(--md-heading); }
 .md-highlight .md-quote { color: var(--md-marker); }

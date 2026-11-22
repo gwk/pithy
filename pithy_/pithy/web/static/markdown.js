@@ -14,7 +14,13 @@
  * The element adds a coloring layer, drawn over the textarea, that repeats the text as styled spans.
  * The text is never transformed and no syntax is hidden; the editor shows exactly the characters that are submitted.
  * Add the `auto-resize` attribute to grow with the text instead of scrolling at a fixed height.
- * Add the experimental `real-bold` attribute to use the browser's bold weight where it preserves the line geometry.
+ *
+ * Headings, table header rows and bold runs use the browser's bold weight where that preserves the line geometry,
+ * and a text stroke elsewhere.
+ * Each of them is measured, and the result is kept until the text of its line, the width or the loaded fonts change.
+ * The script cannot detect other style changes that move glyphs, such as a class that sets a different font.
+ * After the page makes such a change, call `verifyMarkdownFaces()` to measure every editor and read-only view again.
+ * Otherwise the coloring of an editor line can drift from its text until that line is edited.
  *
  * Add the `attachments` attribute to accept pasted images; its value is the form field name for the image files.
  * A pasted image is inserted as a reference, e.g. `![Image 1](attachment:image-1.png)`, and shown in a strip below the text.
@@ -93,7 +99,34 @@ function highlightMarkdown(element, text, {alignTables = false} = {}) {
     content.append(mdLineElement(line, 'span'));
   }
   element.replaceChildren(content);
+  // Observing again delivers a fresh notification, which verifies the new content.
+  mdFaceObserver.unobserve(element);
+  mdFaceObserver.observe(element);
 }
+
+
+/** Verifies font faces in read-only views when they are first laid out and whenever their size changes.
+ * The callback runs after layout and before paint, so the stroke fallback is never shown first. */
+const mdFaceObserver = new ResizeObserver(entries => {
+  for (const {target} of entries) mdTryFaces(target);
+});
+
+
+/**
+ * Verify font faces again in every editor and read-only view of the document.
+ *
+ * Edits, width changes and font loads are handled automatically.
+ * Call this after any other change that can move glyphs, such as a class or stylesheet change that sets a different font;
+ * the script has no means of detecting those.
+ * The new styles are measured immediately, so the call can directly follow the change.
+ */
+function verifyMarkdownFaces() {
+  for (const el of document.querySelectorAll('.md-highlight')) mdTryFaces(el);
+}
+
+// A newly loaded font can change glyph widths without resizing any element.
+document.fonts.addEventListener('loadingdone', verifyMarkdownFaces);
+document.fonts.addEventListener('loadingerror', verifyMarkdownFaces);
 
 
 /**
@@ -130,8 +163,6 @@ function reformatMarkdown(text, element) {
 
 class MarkdownEditor extends HTMLElement {
 
-  static observedAttributes = ['real-bold'];
-
   /** The coloring layer. It is kept when detached so that it can be restored without rendering again.
    * @type {HTMLDivElement|null} */
   #layer = null;
@@ -154,23 +185,29 @@ class MarkdownEditor extends HTMLElement {
 
   #observer = new MutationObserver(records => this.#onMutations(records));
 
-  #boldFrame = 0;
+  #faceFrame = 0;
+
+  /** Whether the next verification covers every line; otherwise it covers only the lines rendered since the last one. */
+  #faceAll = true;
 
   /** @type {number|undefined} */
-  #boldWidth;
+  #faceWidth;
 
-  #boldObserver = new ResizeObserver(([entry]) => {
+  #faceObserver = new ResizeObserver(([entry]) => {
     const width = entry?.contentRect.width;
-    if (width === this.#boldWidth) return;
-    this.#boldWidth = width;
-    this.#scheduleBold();
+    if (width === this.#faceWidth) return;
+    this.#faceWidth = width;
+    this.#faceAll = true; // A new width can wrap every line differently.
+    this.#scheduleFaces();
   });
 
-  #scheduleBold = () => {
-    if (this.#boldFrame || !this.isConnected || !this.hasAttribute('real-bold')) return;
-    this.#boldFrame = requestAnimationFrame(() => {
-      this.#boldFrame = 0;
-      if (this.#layer) mdTryBold(this.#layer);
+  #scheduleFaces = () => {
+    if (this.#faceFrame || !this.isConnected) return;
+    this.#faceFrame = requestAnimationFrame(() => {
+      this.#faceFrame = 0;
+      const all = this.#faceAll;
+      this.#faceAll = false;
+      if (this.#layer) mdTryFaces(this.#layer, all);
     });
   };
 
@@ -210,7 +247,8 @@ class MarkdownEditor extends HTMLElement {
     document.addEventListener('formdata', this.#onFormData); // The event bubbles, and the textarea's form can change.
     // Observe children so that the editor survives DOM replacement, such as an htmx morph or late parsing of the textarea.
     this.#observer.observe(this, {childList: true, subtree: true, characterData: true});
-    this.attributeChangedCallback();
+    this.#faceObserver.observe(this);
+    this.#faceAll = true; // Fonts can load while the editor is detached.
     this.refresh();
   }
 
@@ -221,30 +259,9 @@ class MarkdownEditor extends HTMLElement {
     document.removeEventListener('reset', this.#onReset);
     document.removeEventListener('formdata', this.#onFormData);
     this.#observer.disconnect();
-    this.#stopBoldObserver();
-  }
-
-
-  attributeChangedCallback() {
-    if (!this.isConnected) return;
-    if (this.hasAttribute('real-bold')) {
-      this.#boldObserver.observe(this);
-      document.fonts.addEventListener('loadingdone', this.#scheduleBold);
-      document.fonts.addEventListener('loadingerror', this.#scheduleBold);
-      this.#scheduleBold();
-    } else {
-      this.#stopBoldObserver();
-    }
-  }
-
-
-  #stopBoldObserver() {
-    this.#boldObserver.disconnect();
-    document.fonts.removeEventListener('loadingdone', this.#scheduleBold);
-    document.fonts.removeEventListener('loadingerror', this.#scheduleBold);
-    cancelAnimationFrame(this.#boldFrame);
-    this.#boldFrame = 0;
-    for (const span of this.#layer?.querySelectorAll('[data-md-bold]') ?? []) span.removeAttribute('data-md-bold');
+    this.#faceObserver.disconnect();
+    cancelAnimationFrame(this.#faceFrame);
+    this.#faceFrame = 0;
   }
 
 
@@ -341,7 +358,7 @@ class MarkdownEditor extends HTMLElement {
     for (let i = start; i < oldEnd; i++) mdNonNull(layer.childNodes[start]).remove();
     for (let i = start; i < end; i++) layer.insertBefore(mdLineElement(mdNonNull(lines[i])), following);
     this.#keys = keys;
-    this.#scheduleBold();
+    this.#scheduleFaces();
   }
 
 
@@ -395,33 +412,50 @@ class MarkdownEditor extends HTMLElement {
 }
 
 
-/** Try bold in batches and keep it only where character boxes and line dimensions match the regular layout.
- * @param {HTMLDivElement} layer
+/** Lines whose font faces have been verified. An edit leaves them alone, because it replaces only the lines that changed. */
+const mdFacesVerified = new WeakSet();
+
+/** Selects the lines that are bold as a whole. Other lines are bold only in their `.md-strong` runs. */
+const mdBoldLineSelector = '.md-heading, .md-table-head';
+
+
+/** Try the bold face in batches and keep it only where character boxes and line dimensions match the regular layout.
+ *
+ * A heading or table header row is tried as one unit, including any bold runs within it.
+ * On other lines each bold run is tried, and the `data-md-face` attribute marks the elements that keep the face.
+ * Each line is laid out independently, so a verified line stays valid until the width or the fonts change.
+ * Pass `all` as false after an edit to verify only the lines that have not been verified yet;
+ * this avoids measuring the whole document on every keystroke.
+ * @param {Element} layer - An editor layer or a read-only view; its element children are the lines.
+ * @param {boolean} [all]
  */
-function mdTryBold(layer) {
+function mdTryFaces(layer, all = true) {
   const lines = [];
   for (const line of layer.children) {
-    const spans = line.querySelectorAll('.md-strong');
+    if (!all && mdFacesVerified.has(line)) continue;
+    const spans = line.matches(mdBoldLineSelector) ? [line] : line.querySelectorAll('.md-strong');
     if (spans.length) lines.push({line, spans});
-    for (const span of spans) span.removeAttribute('data-md-bold');
+    else mdFacesVerified.add(line);
+    for (const span of spans) span.removeAttribute('data-md-face');
   }
   if (!lines.length || !layer.getClientRects().length) return;
+  for (const {line} of lines) mdFacesVerified.add(line);
 
   const range = document.createRange();
   const regular = lines.map(({line}) => mdLineGeometry(line, range));
-  for (const {spans} of lines) for (const span of spans) span.setAttribute('data-md-bold', '');
+  for (const {spans} of lines) for (const span of spans) span.setAttribute('data-md-face', '');
   const changed = lines.flatMap(({line, spans}, idx) => {
     const geometry = regular[idx];
     return mdLineGeometry(line, range) === geometry ? [] : [{line, spans, geometry}];
   });
-  for (const {spans} of changed) for (const span of spans) span.removeAttribute('data-md-bold');
+  for (const {spans} of changed) for (const span of spans) span.removeAttribute('data-md-face');
 
   // A fallback glyph can reject the entire line on the first pass. Try its separate spans independently.
   for (const {line, spans, geometry} of changed) {
     if (spans.length < 2) continue;
     for (const span of spans) {
-      span.setAttribute('data-md-bold', '');
-      if (mdLineGeometry(line, range) !== geometry) span.removeAttribute('data-md-bold');
+      span.setAttribute('data-md-face', '');
+      if (mdLineGeometry(line, range) !== geometry) span.removeAttribute('data-md-face');
     }
   }
 }

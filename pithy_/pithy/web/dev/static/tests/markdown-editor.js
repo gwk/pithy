@@ -118,10 +118,13 @@ runTestSuite(async check => {
 
   // Force one trial to change geometry independently of the fonts installed on the test machine.
   const stylesheet = mdNonNull([...document.styleSheets].find(sheet => sheet.href?.endsWith('/markdown.css')));
-  const rule = stylesheet.insertRule(
-    '#editor[real-bold] .md-strong[data-md-bold] { font-weight: inherit; }', stylesheet.cssRules.length);
+  const rule = stylesheet.insertRule('#form [data-md-face] { font-weight: inherit; }', stylesheet.cssRules.length);
   const mismatchRule = stylesheet.insertRule(
-    '#editor[real-bold] .md-strong[data-md-bold][data-test-shift] { letter-spacing: 1px; }', stylesheet.cssRules.length);
+    '#form [data-md-face][data-test-shift] { letter-spacing: 1px; }', stylesheet.cssRules.length);
+  const faceView = document.createElement('div');
+  editor.after(faceView);
+  /** @param {Element} span */
+  const strokeWidth = span => getComputedStyle(span).getPropertyValue('-webkit-text-stroke-width');
   try {
     editor.value = '**matching** and **different** followed by text';
     const spans = layer.querySelectorAll('.md-strong');
@@ -129,16 +132,64 @@ runTestSuite(async check => {
     const different = mdNonNull(spans[1]);
     different.setAttribute('data-test-shift', '');
     textarea.setSelectionRange(4, 23, 'backward');
-    editor.setAttribute('real-bold', '');
+    highlightMarkdown(faceView, '**read-only** and **different**');
+    const viewSpans = faceView.querySelectorAll('.md-strong');
+    mdNonNull(viewSpans[1]).setAttribute('data-test-shift', '');
     await settle();
-    check(matching.hasAttribute('data-md-bold'), 'A matching run keeps the real-bold style');
-    check(!different.hasAttribute('data-md-bold'), 'A mismatched run on the same line keeps the stroke');
+    await settle(); // Resize observers run after the animation frame callbacks.
+    check(matching.hasAttribute('data-md-face'), 'A matching run keeps the bold weight');
+    check(!different.hasAttribute('data-md-face'), 'A mismatched run on the same line keeps the stroke');
     checkEqual('4,23,backward', [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection].join(','),
-      'Bold verification preserves selection');
-    editor.removeAttribute('real-bold');
-    check(!matching.hasAttribute('data-md-bold'), 'Disabling real bold restores the stroke');
+      'Face verification preserves selection');
+    check(mdNonNull(viewSpans[0]).hasAttribute('data-md-face'), 'A matching run in a read-only view keeps the bold weight');
+    check(!mdNonNull(viewSpans[1]).hasAttribute('data-md-face'), 'A mismatched run in a read-only view keeps the stroke');
+    checkEqual('0px', strokeWidth(matching), 'A run with the bold weight has no stroke');
+    check(strokeWidth(different) !== '0px', 'A mismatched run is drawn with the stroke');
+    // A font load verifies again; here the runs that mismatched now match.
+    different.removeAttribute('data-test-shift');
+    mdNonNull(viewSpans[1]).removeAttribute('data-test-shift');
+    document.fonts.dispatchEvent(new Event('loadingdone'));
+    check(different.hasAttribute('data-md-face'), 'A font load verifies faces again in the editor');
+    check(mdNonNull(viewSpans[1]).hasAttribute('data-md-face'), 'A font load verifies faces again in a read-only view');
+
+    // Headings and table header rows are verified as whole lines.
+    editor.value = '# Heading with **nested** bold\n## Different\n\nItem | Count\n:--- | ---:\n**Draft** | 1';
+    const [heading, differentHeading, , tableHead, , tableRow] = layer.children;
+    mdNonNull(differentHeading).setAttribute('data-test-shift', '');
+    await settle();
+    const nested = mdNonNull(mdNonNull(heading).querySelector('.md-strong'));
+    check(mdNonNull(heading).hasAttribute('data-md-face'), 'A matching heading keeps the bold weight');
+    check(!nested.hasAttribute('data-md-face'), 'A bold run within a heading is not verified separately');
+    checkEqual('0px', strokeWidth(nested), 'A bold run within a bold heading has no stroke');
+    check(!mdNonNull(differentHeading).hasAttribute('data-md-face'), 'A mismatched heading keeps the stroke');
+    check(strokeWidth(mdNonNull(differentHeading)) !== '0px', 'A mismatched heading is drawn with the stroke');
+    check(mdNonNull(tableHead).hasAttribute('data-md-face'), 'A matching table header row keeps the bold weight');
+    check(!mdNonNull(tableRow).hasAttribute('data-md-face'), 'A table body row is not bold as a whole');
+    check(mdNonNull(mdNonNull(tableRow).querySelector('.md-strong')).hasAttribute('data-md-face'),
+      'A bold run in a table body row keeps the bold weight');
+
+    // An edit verifies only the lines that it replaced. Removing a mark by hand shows which lines were verified again.
+    editor.value = '**kept**\n**edited**';
+    await settle();
+    const kept = mdNonNull(layer.querySelector('.md-strong'));
+    check(kept.hasAttribute('data-md-face'), 'A new line is verified');
+    kept.removeAttribute('data-md-face');
+    editor.value = '**kept**\n**edited** again';
+    await settle();
+    check(kept.isConnected && !kept.hasAttribute('data-md-face'), 'An edit does not verify an unchanged line again');
+    check(mdNonNull(layer.querySelectorAll('.md-strong')[1]).hasAttribute('data-md-face'), 'An edit verifies the changed line');
+    verifyMarkdownFaces();
+    check(kept.hasAttribute('data-md-face'), 'verifyMarkdownFaces verifies every line again');
+    kept.removeAttribute('data-md-face');
+    const widthRule = stylesheet.insertRule('#editor { width: 20em; }', stylesheet.cssRules.length);
+    try {
+      for (let i = 0; i < 3; i++) await settle(); // The resize observer runs after one frame and schedules the next.
+      check(kept.hasAttribute('data-md-face'), 'A width change verifies every line again');
+    } finally {
+      stylesheet.deleteRule(widthRule);
+    }
   } finally {
-    editor.removeAttribute('real-bold');
+    faceView.remove();
     stylesheet.deleteRule(mismatchRule);
     stylesheet.deleteRule(rule);
   }
