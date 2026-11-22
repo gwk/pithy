@@ -14,6 +14,7 @@ from starlette.requests import Request
 
 from ...html import (A, Button, Details, Div, Form, HtmlNode, Input, Label, Legend, MuChild, Optgroup, Option, Pre, Present,
   Select, Selectedcontent, Span, Summary, Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
+from ...html.charts import BarSeries, chart_figure, LinearAxis
 from ...html.parse import linkify
 from ...html.parts import pagination_control
 from ...sqlite import Conn, Row
@@ -73,6 +74,7 @@ class DbView:
 
   Custom accepts a comma-separated SQL result column list with optional AS aliases. In Count mode,
   the checked columns and custom expressions are the group keys. An empty selection counts all filtered rows.
+  Set `visualize=bar` to chart those counts in query order on the current results page.
 
   The `custom`, `where` and `order_by` parameters accept raw SQL, so the endpoint must be restricted to trusted users.
   `render` refuses connections that do not have `PRAGMA query_only` set.
@@ -145,8 +147,8 @@ class DbView:
     '''
     Render a div representing the controls and optionally the DB query result from the request.
 
-    The page must load `dbview.css` and `dbview.js` from `pithy.web.static`, e.g. `/static/pithy/dbview.js`.
-    The markup has no inline scripts or event handlers, so the view works under a strict Content-Security-Policy.
+    Load `dbview.css`, `dbview.js` and `charts.css` from `pithy.web.static`, e.g. `/static/pithy/dbview.js`.
+    The view uses external scripts. Charts set their geometry with inline style attributes.
     '''
     if not conn.run('PRAGMA query_only').one_col():
       raise ValueError('DbView.render requires a connection with PRAGMA query_only set.')
@@ -156,6 +158,8 @@ class DbView:
     mode = params.get('mode', 'rows')
     if mode not in ('rows', 'count'): raise HTTPException(400, f'Invalid query mode: {mode!r}.')
     counting = mode == 'count'
+    visualize = params.get('visualize', '') if counting else ''
+    if visualize not in ('', 'bar'): raise HTTPException(400, f'Invalid visualization: {visualize!r}.')
     prefix = 'g-' if counting else 'c-'
     group_order = ''
     custom = params.get('custom', '').strip()
@@ -251,7 +255,13 @@ class DbView:
       Label('Offset:'),
       Div(Input(name='offset', type='search', value=params.get('offset', '0'), data_default=0,
         cl='clear-on-table-change')),
+    )
 
+    if counting:
+      form.extend(Label('Visualize:', for_='dbview-visualize'), Div(Select(id='dbview-visualize', name='visualize', _=[
+        Option(value='', _='None'), Option(value='bar', selected=Present(visualize == 'bar'), _='Bar chart')])))
+
+    form.extend(
       Label(),
       Div(Input(type='submit', value='Run Query')),
     )
@@ -340,6 +350,7 @@ class DbView:
     In Count mode, `order_by` should name the group keys so that the order of tied groups is stable.
     '''
     distinct = not counting and bool(params.get('distinct'))
+    show_bars = counting and params.get('visualize') == 'bar'
     en_cols = [col for col in table.columns if col.name in en_col_names]
     where = params.get('where', '')
 
@@ -372,10 +383,15 @@ class DbView:
       plan = ''
 
     rows = []
+    points:list[tuple[str,int]] = []
     if not error:
       try:
-        c = c.run(query)
-        rows = [Tr(_=[rcf(row) for rcf in render_cell_fns]) for row in c]
+        for row in c.run(query):
+          cells = [rcf(row) for rcf in render_cell_fns]
+          rows.append(Tr(_=cells))
+          if show_bars:
+            label = ' / '.join(cell.text or 'EMPTY' for cell in cells[:-1]) or 'Total'
+            points.append((label, row[-1]))
       except (SqliteError, ValueError) as e:
         error = f'Query failed: {e}'
 
@@ -407,8 +423,14 @@ class DbView:
       pagination = Div(id='pagination', cl='kv-grid-max',
         _=pagination_control(count=count, limit=limit, offset=offset, params=params,
           noun='group' if group_keys else 'result'))
+      parts.append(pagination)
+      if points:
+        # Group keys can share display text. Number the groups on such pages to give each bar a unique category.
+        if len({label for label, _ in points}) < len(points):
+          points = [(f'{i}. {label}', n) for i, (label, n) in enumerate(points, offset + 1)]
+        y = LinearAxis(tick_step=1 if max(n for _, n in points) <= 10 else 0)
+        parts.append(chart_figure(title='Count', y=y, series=[BarSeries(name='Count', points=points)]))
       parts.extend([
-        pagination,
         Div(id='results', _=HtmlTable(
           Thead(Tr(_=col_headers)),
           Tbody(_=rows))),

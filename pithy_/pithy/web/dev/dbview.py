@@ -115,7 +115,7 @@ class DevDbView(RoutableHandler):
       Ul(
         Li(A(href='/dbview?table=books&limit=20', _='Books, 20 per page'),
           ': author names come from a foreign key subquery and link to the author row.'),
-        Li(A(href='/dbview?table=books&mode=count&g-author_id=on&limit=10', _='Book counts by author')),
+        Li(A(href='/dbview?table=books&mode=count&g-author_id=on&limit=10&visualize=bar', _='Book counts by author')),
         Li(A(href=fmt_url('/dbview', table='books', mode='count', custom="strftime('%Y', added_at) AS year_added"),
           _='Book counts by year added')),
         Li(A(href='/dbview?table=authors&limit=10', _='Authors, 10 per page'),
@@ -125,7 +125,8 @@ class DevDbView(RoutableHandler):
       ),
       dbview_div,
     )
-    return dev_page(title='DbView', main=main, css_paths=['/static/pithy/dbview.css'], js_paths=['/static/pithy/dbview.js'],
+    return dev_page(title='DbView', main=main, css_paths=['/static/pithy/charts.css', '/static/pithy/dbview.css'],
+      js_paths=['/static/pithy/dbview.js'],
       breadcrumbs=[('/', 'Home'), ('/dbview', 'DbView')])
 
 

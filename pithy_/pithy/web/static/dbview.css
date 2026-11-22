@@ -2,7 +2,7 @@
 
 /* DbView. */
 
-/* The view stacks its heading, query form, disclosures, pagination and results with uniform gaps.
+/* The view stacks its query form, disclosures, pagination and results with uniform gaps.
 A flex column keeps each block at full width; the results div scrolls wide tables itself. */
 .dbview {
   display: flex;
@@ -92,6 +92,10 @@ Each schema's option group is one column of the picker, headed by the group labe
 
 .dbview .pagination-control .icon {
   font-size: 1rem; /* The icon glyphs are too small to hit at the view's small text size. */
+}
+
+.dbview figure.chart {
+  height: 24em;
 }
 
 .dbview #results {

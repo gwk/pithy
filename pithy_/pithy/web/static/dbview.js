@@ -40,6 +40,7 @@
     if (!isQueryForm(form)) return;
     const order = field(form, 'order_by');
     if (mode(form) === 'count' && order.value === order.dataset.groupOrder) event.formData.delete('order_by');
+    if (mode(form) !== 'count' || !event.formData.get('visualize')) event.formData.delete('visualize');
   }, true);
 
 
@@ -47,7 +48,7 @@
     const el = control(event);
     const form = el.form;
     if (!isQueryForm(form)) return;
-    if (el.name !== 'offset') field(form, 'offset').value = '0'; // Any other edit changes the results, so paging restarts.
+    if (el.name !== 'offset' && el.name !== 'visualize') field(form, 'offset').value = '0'; // Query edits restart paging.
     if (el.name === 'custom' || el.closest('#columns')) updateGroupOrder(form);
   });
 

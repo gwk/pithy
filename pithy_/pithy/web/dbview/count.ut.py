@@ -43,6 +43,22 @@ utest(('1 group.', [['2025', '89']]), page, custom=year_added)
 utest(('1 group.', [['Jane Austen', '2025', '5']]), page, 'author_id', custom=year_added, where='author_id=1')
 utest(('2-2 of 9 groups.', [['08', '11']]), page, custom="strftime('%m', added_at)", limit='1', offset='1')
 
+
+def chart_labels(*groups:str, **params:str) -> list[str]:
+  view = render(*groups, **params)
+  chart = view.pick_opt('figure')
+  return [span.text for span in chart.find(cl='categorical').find_all(cl='label')] if chart else []
+
+
+utest(['Fyodor Dostoevsky', 'NULL'], chart_labels, 'author_id', visualize='bar', offset='2', limit='2')
+utest(['Jane Austen / 2025'], chart_labels, 'author_id', visualize='bar', custom=year_added, where='author_id=1')
+utest(['1. NULL', '2. NULL'], chart_labels, visualize='bar', custom="CASE WHEN author_id=1 THEN 'NULL' END")
+utest(['Total'], chart_labels, visualize='bar', where='0')
+utest([], chart_labels, 'year', visualize='bar', where='0')
+utest([], chart_labels, 'year')
+utest([], chart_labels, mode='rows', visualize='bar')
+
+
 expressions = """printf('%s, %d', title, CAST(year AS INTEGER)) AS "title, year", NULL"""
 utest(('1 result.', [['Pride and Prejudice, 1813', 'NULL']]), page, mode='rows', custom=expressions, where='id=1')
 utest(('1 result.', [['89']]), page, mode='rows', custom='COUNT(*) AS total', limit='1')
