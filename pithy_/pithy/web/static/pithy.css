@@ -936,6 +936,13 @@ The separator is inside the item span; style the inner link or current item rath
 
 /* pagination-control. */
 
+/* Wrap the table and its pagination controls together so their spacing is independent of the surrounding layout. */
+.paginated-table {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25em;
+}
+
 .pagination-control span.msg {
   margin-left: 0.5em;
 }

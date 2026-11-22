@@ -420,22 +420,21 @@ class DbView:
     if error:
       parts.append(Details(Summary('Error'), Pre(cl='detail', _=error), open=''))
     else:
-      pagination = Div(id='pagination', cl='kv-grid-max',
-        _=pagination_control(count=count, limit=limit, offset=offset, params=params,
-          noun='group' if group_keys else 'result'))
-      parts.append(pagination)
       if points:
         # Group keys can share display text. Number the groups on such pages to give each bar a unique category.
         if len({label for label, _ in points}) < len(points):
           points = [(f'{i}. {label}', n) for i, (label, n) in enumerate(points, offset + 1)]
         y = LinearAxis(tick_step=1 if max(n for _, n in points) <= 10 else 0)
         parts.append(chart_figure(title='Count', y=y, series=[BarSeries(name='Count', points=points)]))
-      parts.extend([
+      pagination = pagination_control(count=count, limit=limit, offset=offset, params=params,
+        noun='group' if group_keys else 'result')
+      parts.append(Div(cl='paginated-table', _=[
+        pagination,
         Div(id='results', _=HtmlTable(
           Thead(Tr(_=col_headers)),
           Tbody(_=rows))),
         pagination,
-      ])
+      ]))
 
     return parts
 

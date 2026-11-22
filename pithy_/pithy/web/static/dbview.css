@@ -2,12 +2,10 @@
 
 /* DbView. */
 
-/* The view stacks its query form, disclosures, pagination and results with uniform gaps.
-A flex column keeps each block at full width; the results div scrolls wide tables itself. */
 .dbview {
   display: flex;
   flex-direction: column;
-  gap: 0.75em;
+  gap: 0.5em;
   font-size: small;
 }
 
