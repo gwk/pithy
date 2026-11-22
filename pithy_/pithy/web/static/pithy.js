@@ -17,7 +17,7 @@ const log = console.log;
 /**
  * Apply the saved theme. Loading pithy.js calls this, unless the root html element sets a fixed data-theme.
  * Load pithy.js in the head without `defer`, so that the theme is applied before the body is rendered.
- * The optional select contains auto/light/dark values; it is connected once the document is ready.
+ * The optional select contains auto/light/dark values. It is found by id on each use, so the page can replace it.
  * See `theme_selector` in pithy.html.parts.
  * Preferences use localStorage key `pithy.web.theme`, shared only within the same origin.
  * For a fixed theme, set <html data-theme="light"> (or "dark").
@@ -33,17 +33,28 @@ function initTheme(selectId = 'theme-mode') {
   }
   document.documentElement.dataset.theme = mode;
 
-  function connectSelect() {
-    const select = document.getElementById(selectId);
-    if (!(select instanceof HTMLSelectElement)) return;
-    select.value = document.documentElement.dataset.theme || 'auto';
-    select.addEventListener('change', () => setTheme(select.value));
+  // The listener is delegated because a swap can replace the select, such as an out-of-band navigation bar.
+  if (!_themeSelectId) {
+    document.addEventListener('change', event => {
+      const select = event.target;
+      if (select instanceof HTMLSelectElement && select.id === _themeSelectId) setTheme(select.value);
+    });
   }
+  _themeSelectId = selectId;
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', connectSelect, {once: true});
+    document.addEventListener('DOMContentLoaded', _syncThemeSelect, {once: true});
   } else {
-    connectSelect();
+    _syncThemeSelect();
   }
+}
+
+/** The id of the theme select, or empty if `initTheme` has not run. */
+let _themeSelectId = '';
+
+/** Show the current theme in the theme select. The server renders it without knowing the saved choice. */
+function _syncThemeSelect() {
+  const select = _themeSelectId && document.getElementById(_themeSelectId);
+  if (select instanceof HTMLSelectElement) select.value = document.documentElement.dataset.theme || 'auto';
 }
 
 if (!document.documentElement.dataset.theme) initTheme();
@@ -350,7 +361,7 @@ function _configureHtmx() {
 
 
 /**
- * Configure the initial document or content that htmx has just processed: set up modal dialogs and tables.
+ * Configure the initial document or content that htmx has just processed: set up modal dialogs, tables and the theme select.
  * Every modal dialog closes on a backdrop click or a click within a `data-close-modal` element.
  * Modal dialogs that opt in via the `data-transient-modal` attribute are also shown immediately and removed when closed.
  * Elements with a `data-open-modal` attribute open the dialog with that id when clicked.
@@ -358,6 +369,7 @@ function _configureHtmx() {
  * @param {Element} root - A root element of the processed content.
  */
 function _configureLoadedContent(root) {
+  _syncThemeSelect();
   for (const modal of _queryRootAndDescendants(root, 'dialog.modal')) {
     if (!(modal instanceof HTMLDialogElement)) continue;
     if (modal.hasAttribute('data-transient-modal')) {
