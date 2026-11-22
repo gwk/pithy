@@ -17,7 +17,9 @@ _context_keywords_ = ['attachments', 'clipboard images', 'demo', 'editor', 'htmx
 
 sample_markdown = r"""# Heading
 
-A lightweight **Markdown syntax editor**.
+A lightweight Markdown syntax editor.
+
+*Emphasis*, **strong emphasis**, and ***both combined*** are all supported.
 
 ## Subheading
 

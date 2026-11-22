@@ -118,7 +118,8 @@ runTestSuite(async check => {
 
   // Force one trial to change geometry independently of the fonts installed on the test machine.
   const stylesheet = mdNonNull([...document.styleSheets].find(sheet => sheet.href?.endsWith('/markdown.css')));
-  const rule = stylesheet.insertRule('#form [data-md-face] { font-weight: inherit; }', stylesheet.cssRules.length);
+  const rule = stylesheet.insertRule(
+    '#form :is([data-md-face], [data-md-face] *) { font-weight: inherit; font-style: inherit; }', stylesheet.cssRules.length);
   const mismatchRule = stylesheet.insertRule(
     '#form [data-md-face][data-test-shift] { letter-spacing: 1px; }', stylesheet.cssRules.length);
   const faceView = document.createElement('div');
@@ -168,6 +169,20 @@ runTestSuite(async check => {
     check(mdNonNull(mdNonNull(tableRow).querySelector('.md-strong')).hasAttribute('data-md-face'),
       'A bold run in a table body row keeps the bold weight');
 
+    // Emphasis is verified like bold runs, and a run that is both is verified once.
+    editor.value = '*em* and *different* and ***both***\n# Heading with *nested* emphasis';
+    const [emLine, emHeading] = layer.children;
+    const [em, differentEm] = mdNonNull(emLine).querySelectorAll('.md-em:not(.md-marker)');
+    mdNonNull(differentEm).setAttribute('data-test-shift', '');
+    await settle();
+    check(mdNonNull(em).hasAttribute('data-md-face'), 'A matching emphasis run keeps the italic style');
+    check(!mdNonNull(differentEm).hasAttribute('data-md-face'), 'A mismatched emphasis run stays upright');
+    check(mdNonNull(mdNonNull(emLine).querySelector('.md-em.md-strong:not(.md-marker)')).hasAttribute('data-md-face'),
+      'A run that is both bold and emphasis keeps its face');
+    check(mdNonNull(emHeading).hasAttribute('data-md-face'), 'A heading with emphasis is verified as a whole line');
+    check(!mdNonNull(mdNonNull(emHeading).querySelector('.md-em')).hasAttribute('data-md-face'),
+      'An emphasis run within a heading is not verified separately');
+
     // An edit verifies only the lines that it replaced. Removing a mark by hand shows which lines were verified again.
     editor.value = '**kept**\n**edited**';
     await settle();
@@ -196,6 +211,21 @@ runTestSuite(async check => {
 
   const preview = document.createElement('div');
   editor.after(preview);
+
+  // Without the test rules above, the face of each run follows its mark, whatever the installed fonts allow.
+  highlightMarkdown(preview, '**strong** *em* ***both***\n# Heading with *nested* emphasis');
+  await settle();
+  await settle();
+  for (const span of preview.querySelectorAll(':scope > :first-child > :not(.md-marker)')) {
+    const marked = span.hasAttribute('data-md-face');
+    const {fontWeight, fontStyle} = getComputedStyle(span);
+    checkEqual(marked && span.matches('.md-strong') ? '700' : '400', fontWeight, `Weight follows the mark: ${span.className}`);
+    checkEqual(marked && span.matches('.md-em') ? 'italic' : 'normal', fontStyle, `Style follows the mark: ${span.className}`);
+  }
+  const previewHeadingLine = mdNonNull(preview.children[1]);
+  checkEqual(previewHeadingLine.hasAttribute('data-md-face') ? 'italic' : 'normal',
+    getComputedStyle(mdNonNull(previewHeadingLine.querySelector('.md-em'))).fontStyle,
+    'Emphasis within a heading follows the line');
   const tableHeader = 'Item | Count';
   const tableDivider = ':--- | ---:';
   const tableRow = '| **Draft** \\| review | `12` |';

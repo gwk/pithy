@@ -17,6 +17,7 @@
  *
  * Headings, table header rows and bold runs use the browser's bold weight where that preserves the line geometry,
  * and a text stroke elsewhere.
+ * Emphasis uses the italic style on the same condition, and is otherwise only colored.
  * Each of them is measured, and the result is kept until the text of its line, the width or the loaded fonts change.
  * The script cannot detect other style changes that move glyphs, such as a class that sets a different font.
  * After the page makes such a change, call `verifyMarkdownFaces()` to measure every editor and read-only view again.
@@ -415,14 +416,16 @@ class MarkdownEditor extends HTMLElement {
 /** Lines whose font faces have been verified. An edit leaves them alone, because it replaces only the lines that changed. */
 const mdFacesVerified = new WeakSet();
 
-/** Selects the lines that are bold as a whole. Other lines are bold only in their `.md-strong` runs. */
+/** Selects the lines that are bold as a whole. Other lines change face only in their `.md-strong` and `.md-em` runs. */
 const mdBoldLineSelector = '.md-heading, .md-table-head';
 
 
-/** Try the bold face in batches and keep it only where character boxes and line dimensions match the regular layout.
+/** Try the bold and italic faces in batches.
+ * Keep them only where character boxes and line dimensions match the regular layout.
  *
- * A heading or table header row is tried as one unit, including any bold runs within it.
- * On other lines each bold run is tried, and the `data-md-face` attribute marks the elements that keep the face.
+ * A heading or table header row is tried as one unit, including any bold and emphasis runs within it.
+ * On other lines each bold or emphasis run is tried; a run that is both is tried with the bold italic face.
+ * The `data-md-face` attribute marks the elements that keep their face.
  * Each line is laid out independently, so a verified line stays valid until the width or the fonts change.
  * Pass `all` as false after an edit to verify only the lines that have not been verified yet;
  * this avoids measuring the whole document on every keystroke.
@@ -433,7 +436,7 @@ function mdTryFaces(layer, all = true) {
   const lines = [];
   for (const line of layer.children) {
     if (!all && mdFacesVerified.has(line)) continue;
-    const spans = line.matches(mdBoldLineSelector) ? [line] : line.querySelectorAll('.md-strong');
+    const spans = line.matches(mdBoldLineSelector) ? [line] : line.querySelectorAll('.md-strong, .md-em');
     if (spans.length) lines.push({line, spans});
     else mdFacesVerified.add(line);
     for (const span of spans) span.removeAttribute('data-md-face');
