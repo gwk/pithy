@@ -12,7 +12,7 @@ from starlette.datastructures import QueryParams
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from ...html import (A, Button, Details, Div, Form, H1, HtmlNode, Input, Label, Legend, MuChild, Optgroup, Option, Pre, Present,
+from ...html import (A, Button, Details, Div, Form, HtmlNode, Input, Label, Legend, MuChild, Optgroup, Option, Pre, Present,
   Select, Selectedcontent, Span, Summary, Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
 from ...html.parse import linkify
 from ...html.parts import pagination_control
@@ -209,8 +209,6 @@ class DbView:
       order_by = ''
 
     div = Div(cl='dbview')
-    div.append(H1(A(href=path, _='SELECT')))
-
     form = div.append(Form(cl='dbview-query kv-grid-max', action=path, autocomplete='off'))
     #^ autocomplete off is important for the table select input,
     #^ which otherwise remembers the current value when the user presses the back button.
