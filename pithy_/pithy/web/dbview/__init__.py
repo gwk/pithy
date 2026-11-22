@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
 from ...html import (A, Button, Details, Div, Form, H1, HtmlNode, Input, Label, Legend, MuChild, Optgroup, Option, Pre, Present,
-  Script, Select, Selectedcontent, Span, Summary, Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
+  Select, Selectedcontent, Span, Summary, Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
 from ...html.parse import linkify
 from ...html.parts import pagination_control
 from ...sqlite import Conn, Row
@@ -144,6 +144,9 @@ class DbView:
   def render(self, request:Request, conn:Conn) -> Div:
     '''
     Render a div representing the controls and optionally the DB query result from the request.
+
+    The page must load `dbview.css` and `dbview.js` from `pithy.web.static`, e.g. `/static/pithy/dbview.js`.
+    The markup has no inline scripts or event handlers, so the view works under a strict Content-Security-Policy.
     '''
     if not conn.run('PRAGMA query_only').one_col():
       raise ValueError('DbView.render requires a connection with PRAGMA query_only set.')
@@ -206,15 +209,9 @@ class DbView:
       order_by = ''
 
     div = Div(cl='dbview')
-
-    div.append(dbview_ui_script())
     div.append(H1(A(href=path, _='SELECT')))
 
-    form = div.append(Form(cl='kv-grid-max', action=path, autocomplete='off',
-      onformdata='const order = this.elements.order_by; '
-        'if (this.elements.mode.value === "count" && order.value === order.dataset.groupOrder) '
-        'event.formData.delete("order_by")',
-      oninput='if (event.target.name !== "offset") this.elements.offset.value = 0'))
+    form = div.append(Form(cl='dbview-query kv-grid-max', action=path, autocomplete='off'))
     #^ autocomplete off is important for the table select input,
     #^ which otherwise remembers the current value when the user presses the back button.
 
@@ -223,10 +220,7 @@ class DbView:
       Div(self.table_select(table_name)),
 
       Label('Mode:', id='dbview-mode-label'),
-      Div(cl='input-labels-inline', role='radiogroup', aria_labelledby='dbview-mode-label',
-        onchange='const form = event.target.form; findId("columns").replaceChildren(); '
-          'form.elements.order_by.value = ""; form.submit()',
-        _=[Label(Input(type='radio', name='mode', value=value, checked=Present(value == mode)), label)
+      Div(cl='input-labels-inline', role='radiogroup', aria_labelledby='dbview-mode-label', _=[Label(Input(type='radio', name='mode', value=value, checked=Present(value == mode)), label)
           for value, label in [('rows', 'Rows'), ('count', 'Count')]]),
     )
 
@@ -235,15 +229,15 @@ class DbView:
 
     form.extend(
       Label('Group by:' if counting else 'Columns:'),
-      Div(id='columns', oninput='updateGroupOrder(event.target)', _=[
+      Div(id='columns', _=[
         *en_col_spans,
-        Input(type='button', value='All', onclick='updateAllColCheckboxes(true)'),
-        Input(type='button', value='None', onclick='updateAllColCheckboxes(false)'),
+        Input(type='button', value='All', data_check='all'),
+        Input(type='button', value='None', data_check='none'),
       ]),
 
       Label('Custom:', for_='dbview-custom'),
       Input(id='dbview-custom', name='custom', type='search', value=params.get('custom', ''), cl='clear-on-table-change',
-        data_num_cols=len(custom_names), oninput='updateGroupOrder(this)'),
+        data_num_cols=len(custom_names)),
 
       Label('Where:'),
       Input(name='where', type='search', value=params.get('where', ''), cl='clear-on-table-change'),
@@ -312,12 +306,7 @@ class DbView:
     #^ WebKit does not clone a disabled option into the selected content, which would leave the button empty.
     #^ The stylesheet hides this copy wherever the selected content is not empty.
 
-    return Select(name='table',
-      onchange='this.querySelector(".schema")?.remove(); findId("columns").replaceChildren(); \
-        findSelAll("input.clear-on-table-change").forEach(el => el.value = el.dataset.default ?? ""); \
-        this.form.submit()',
-      #^ The schema prefix belongs to the previous selection, so it is removed before the submission reloads the page.
-      _=[
+    return Select(name='table', _=[
         Button(Span(*selected_prefix, Selectedcontent(), *placeholder)),
         #^ The outer span keeps the name together as one item of the select's layout.
         Option(value='', disabled='', hidden='', selected=Present(not table_name), _='Table'),
@@ -650,31 +639,3 @@ def try_vis_render(render_fn:ValRenderFn, val:Any, render_arg:Any) -> tuple[str,
   except Exception as e:
     warn(f'vis render error; fn={getattr(render_fn, "__qualname__", repr(render_fn))}; exc={e}; {val=!r}')
     return ('error', str(val))
-
-
-
-def dbview_ui_script() -> Script:
-  return Script('''
-  function updateGroupOrder(input) {
-    if (input.form.elements.mode.value !== 'count') return;
-    const {order_by: order, custom} = input.form.elements;
-    const checked = Array.from(input.form.querySelectorAll('[data-group-key]:checked'));
-    const keys = checked.map(el => el.dataset.groupKey);
-    const width = checked.reduce((n, el) => n + Number(el.dataset.width), 0);
-    if (custom.value === custom.defaultValue) {
-      for (let i = 0; i !== Number(custom.dataset.numCols); i++) keys.push(width + i + 1);
-    }
-    const next = keys.length || custom.value.trim() ? [order.dataset.countOrder, ...keys].join(', ') : '';
-    if (!order.value || order.value === order.dataset.groupOrder) order.value = next;
-    order.dataset.groupOrder = next;
-  }
-
-  function updateAllColCheckboxes(checked) {
-    const checkboxes = document.querySelectorAll('.en-col input[type="checkbox"]');
-    checkboxes.forEach(el => {
-      if (el.checked === checked) return;
-      el.checked = checked;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  }
-  ''')

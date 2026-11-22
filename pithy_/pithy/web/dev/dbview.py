@@ -125,7 +125,7 @@ class DevDbView(RoutableHandler):
       ),
       dbview_div,
     )
-    return dev_page(title='DbView', main=main, css_paths=['/static/pithy/dbview.css'],
+    return dev_page(title='DbView', main=main, css_paths=['/static/pithy/dbview.css'], js_paths=['/static/pithy/dbview.js'],
       breadcrumbs=[('/', 'Home'), ('/dbview', 'DbView')])
 
 
