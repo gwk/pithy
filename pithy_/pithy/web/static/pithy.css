@@ -108,6 +108,22 @@ and re-derives the palette below, so that a page can show both schemes side by s
 [data-theme='light'] { color-scheme: light; }
 [data-theme='dark'] { color-scheme: dark; }
 
+label[for='theme-mode'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+}
+
+.theme-icon {
+  flex: none;
+  width: 0.85em;
+  height: 0.85em;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  /* The stops meet at the center to fill the left half. Paint under the border to avoid a seam at fractional zoom. */
+  background: linear-gradient(to right, currentColor 50%, transparent 50%) border-box;
+}
+
 
 /* Palette.
 

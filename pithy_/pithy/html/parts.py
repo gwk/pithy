@@ -109,7 +109,7 @@ def theme_selector(**label_attrs:Any) -> Label:
   The page must load pithy.js in the head; it restores the saved choice and connects the select by its id.
   `label_attrs` are applied to the label, e.g. `cl='nav-end'` to place it at the end of a navbar.
   '''
-  return Label(Span('◐', cl='icon', aria_hidden='true'), ' ',
+  return Label(Span(cl='theme-icon', aria_hidden='true'),
     Select(id='theme-mode', aria_label='Theme').options({'auto': 'Auto', 'light': 'Light', 'dark': 'Dark'}, value='auto'),
     for_='theme-mode', title='Theme', **label_attrs)
 
