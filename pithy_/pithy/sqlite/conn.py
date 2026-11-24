@@ -1,15 +1,20 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
 _context_keywords_ = ['autocommit', 'backup', 'busy timeout', 'connection', 'context manager', 'database',
-  'exponential backoff', 'file uri', 'locking', 'retry', 'rollback', 'sqlite3.Connection', 'transactions', 'write ahead log']
+  'deadline', 'exponential backoff', 'file uri', 'locking', 'progress handler', 'query timeout', 'retry', 'rollback',
+  'sqlite3.Connection', 'transactions', 'write ahead log']
 
 import contextlib
 import sqlite3
+import sys
 from random import random
-from sqlite3 import OperationalError, ProgrammingError, SQLITE_BUSY
+from sqlite3 import OperationalError, ProgrammingError, SQLITE_BUSY, SQLITE_INTERRUPT
 from sys import stderr
+from threading import local
 from time import monotonic as get_time, sleep
-from typing import Any, Callable, get_args, Iterable, Literal, Self
+from traceback import print_exception
+from types import SimpleNamespace
+from typing import Any, Callable, get_args, Iterable, Iterator, Literal, Self
 from urllib.parse import quote as url_quote
 
 from ..logs import logW
@@ -36,6 +41,14 @@ sqlite_threadsafe_desc = sqlite_threadsafe_dbapi_id_descs[sqlite_threadsafe_dbap
 
 BackupProgressFn = Callable[[int,int,int],object]
 
+type ProgressHandler = Callable[[int],str|None]
+'''
+A progress handler for `Conn.add_progress_handler`.
+
+The argument is the number of virtual machine instructions since the previous call.
+Return None to continue, or a string that states the reason to interrupt the running statement.
+'''
+
 type Mode = Literal['ro','rw','rwc','memory']
 
 valid_modes = get_args(Mode.__value__)
@@ -52,6 +65,15 @@ class Conn(sqlite3.Connection):
 
   retry_count:int = 0
   last_retry_error_code:int|None = None
+
+  interrupt_reason:str = ''
+  '''
+  The reasons returned by the progress handlers that most recently interrupted a statement, joined with '; '.
+
+  Read it only while handling an error for which `is_interrupt` is true.
+  `Conn.interrupt` also produces such errors; it clears the reason, so that an earlier one is not attributed to it.
+  The value is otherwise kept until the next interruption.
+  '''
 
 
   def __init__(self, path:str, *, mode:Mode, timeout:float=5.0, detect_types:int=0,
@@ -98,6 +120,11 @@ class Conn(sqlite3.Connection):
       raise
 
     self.closed = False
+    self._progress_steps = 1000
+    self._progress_registrations:list[ProgressRegistration] = []
+    self._progress_local = local()
+    #^ `suspended` is true on a thread while it runs transaction control. SQLite calls the handlers on the thread
+    #^ that runs the statement, so this exempts those statements without affecting other threads that share the connection.
 
     self.row_factory = Row # Default for convenience.
 
@@ -120,15 +147,22 @@ class Conn(sqlite3.Connection):
     On context manager enter, begin an explicit transaction.
     Read-only connections use BEGIN (DEFERRED).
     Read-write connections use BEGIN IMMEDIATE with retry on the SQLITE_BUSY family.
+
+    Progress handlers are not called during the BEGIN. An interrupted BEGIN can leave the transaction open,
+    and `__exit__` does not run when `__enter__` raises.
     '''
     if self.in_transaction: raise ProgrammingError('Conn.__enter__: a transaction is already active.')
     self.transaction_start = get_time()
     self.transaction_time = 0
     self.transaction_pre_rollback_time = 0
-    if self.mode != 'ro':
-      self._begin_immediate()
-    else:
-      self.run_effect('BEGIN')
+    self._progress_local.suspended = True
+    try:
+      if self.mode != 'ro':
+        self._begin_immediate()
+      else:
+        self.run_effect('BEGIN')
+    finally:
+      self._progress_local.suspended = False
     return self
 
 
@@ -138,8 +172,12 @@ class Conn(sqlite3.Connection):
     If COMMIT fails with the transaction still active, roll it back before propagating the error.
     The transaction timing is recorded on the connection and on the propagating exception, including a COMMIT failure.
     The connection is not closed; use `Conn.closing()` to guarantee closing.
+
+    Progress handlers are not called during the COMMIT or ROLLBACK, so an expired `QueryDeadline` or any other handler
+    cannot interrupt them and leave the transaction open.
     '''
     exc = exc_value
+    self._progress_local.suspended = True
     try:
       if self.in_transaction:
         if exc_type: # Exception raised.
@@ -153,6 +191,7 @@ class Conn(sqlite3.Connection):
             if self.in_transaction: self.run_effect('ROLLBACK')
             raise
     finally: # Record the timing even when COMMIT or ROLLBACK fails.
+      self._progress_local.suspended = False
       self.transaction_time = get_time() - self.transaction_start
       if exc is not None:
         setattr(exc, 'transaction_time', self.transaction_time)
@@ -226,6 +265,125 @@ class Conn(sqlite3.Connection):
     This only closes the connection; it does not run a transaction. Nest `with conn:` inside to run a transaction.
     '''
     return contextlib.closing(self)
+
+
+  def deadline(self, seconds:float) -> QueryDeadline:
+    '''
+    Return a context manager that interrupts the statements of this connection once `seconds` have elapsed.
+
+    The time limit covers the whole block, so successive statements share it. See `QueryDeadline`.
+    '''
+    return QueryDeadline(self, seconds)
+
+
+  @property
+  def progress_steps(self) -> int:
+    '''
+    The number of virtual machine instructions between calls to the progress handlers. The default is 1000.
+
+    All handlers of the connection share this interval, and receive it as their argument.
+    Setting it takes effect immediately.
+    '''
+    return self._progress_steps
+
+
+  @progress_steps.setter
+  def progress_steps(self, steps:int) -> None:
+    if steps < 1: raise ValueError(f'Conn.progress_steps must be positive; received {steps!r}.')
+    with self._progress_change():
+      self._progress_steps = steps
+
+
+  def add_progress_handler(self, handler:ProgressHandler) -> ProgressRegistration:
+    '''
+    Register `handler` to be called periodically while statements run, and return its registration.
+
+    Call `remove` on the registration to unregister the handler, or use the registration as a context manager.
+    Any number of handlers can be registered. SQLite calls them every `progress_steps` instructions;
+    each receives that interval as its argument. The count is approximate:
+    the instructions that a statement runs after its last call are not reported.
+
+    A handler returns None to continue, or a string that states the reason to interrupt the statement.
+    Every handler runs on every call. If any returns a reason, the statement raises `sqlite3.OperationalError`,
+    for which `is_interrupt` is true, and `interrupt_reason` holds the reasons.
+
+    A handler that raises an exception or returns any other value has a bug.
+    The exception cannot propagate through SQLite, so it is reported to `sys.unraisablehook` and the statement is interrupted.
+
+    Handlers are cooperative: SQLite calls them only between virtual machine instructions.
+    They do not run while a statement waits for a lock under the busy timeout, or inside a long-running SQL function.
+    They are also not called during the BEGIN, COMMIT or ROLLBACK of a `with conn:` block.
+    On a connection shared between threads, that exemption applies only to the thread running the transaction control.
+
+    Registration and removal must happen on the thread that owns the connection.
+    If SQLite rejects the change, the previous registrations stay in force and the error propagates.
+    '''
+    registration = ProgressRegistration(self, handler)
+    with self._progress_change():
+      self._progress_registrations.append(registration)
+    return registration
+
+
+  def set_progress_handler(self, progress_handler:Callable[[],int|None]|None, n:int) -> None:
+    '''
+    Unsupported; raises ProgrammingError. Use `add_progress_handler` and `progress_steps` instead.
+
+    The standard method installs a single handler, which would replace the dispatcher of the added handlers.
+    '''
+    raise ProgrammingError('Conn.set_progress_handler() is unsupported; use Conn.add_progress_handler().')
+
+
+  def interrupt(self) -> None:
+    '''
+    Interrupt the running statements, like sqlite3.Connection.interrupt. This can be called from any thread.
+
+    The override clears `interrupt_reason`, so that the resulting error is not attributed to an earlier progress handler.
+    '''
+    self.interrupt_reason = ''
+    super().interrupt()
+
+
+  @contextlib.contextmanager
+  def _progress_change(self) -> Iterator[None]:
+    '''
+    Apply a change to the progress handler state made in the block, or undo it if SQLite rejects the change.
+
+    SQLite rejects the installation from a thread that does not own the connection.
+    Without the undo, the Python state would then name handlers that SQLite does not call, or the reverse.
+    '''
+    saved = (list(self._progress_registrations), self._progress_steps)
+    try:
+      yield
+      if self.closed: return # Nothing remains to install or remove.
+      if self._progress_registrations:
+        super().set_progress_handler(self._run_progress_handlers, self._progress_steps)
+      else:
+        super().set_progress_handler(None, 0)
+        #^ The dispatcher is installed only while it has work, because a Python callback slows every statement.
+    except BaseException:
+      self._progress_registrations[:], self._progress_steps = saved
+      raise
+
+
+  def _run_progress_handlers(self) -> int:
+    'Call every registered handler. Return nonzero, which interrupts the statement, if any handler gave a reason.'
+    if getattr(self._progress_local, 'suspended', False): return 0
+    steps = self._progress_steps
+    reasons = []
+    for registration in tuple(self._progress_registrations): # A handler may remove a registration.
+      handler = registration.handler
+      try:
+        reason = handler(steps)
+        if reason is not None and not isinstance(reason, str):
+          raise TypeError(f'progress handler must return a reason string or None; received {reason!r}.')
+      except Exception as e:
+        _report_unraisable(e, 'Exception ignored in sqlite progress handler', handler)
+        reason = f'progress handler raised {type(e).__name__}'
+        #^ A statement must not continue past a guard that is broken.
+      if reason is not None: reasons.append(reason)
+    if not reasons: return 0
+    self.interrupt_reason = '; '.join(reasons)
+    return 1
 
 
   def commit(self) -> None:
@@ -365,6 +523,99 @@ class Conn(sqlite3.Connection):
       if tty_progress: print(f'{label} complete.', file=stderr)
     finally:
       if should_close_target: target.close()
+
+
+class ProgressRegistration:
+  '''
+  The registration of a progress handler, returned by `Conn.add_progress_handler`.
+
+  `remove` unregisters the handler. As a context manager, the registration removes the handler on exit.
+  Removal must happen on the thread that owns the connection; if it fails, the handler stays registered.
+  '''
+
+  def __init__(self, conn:Conn, handler:ProgressHandler) -> None:
+    self.conn = conn
+    self.handler = handler
+
+  def __enter__(self) -> Self: return self
+
+  def __exit__(self, exc_type:OptTypeBaseExc, exc_value:OptBaseExc, traceback:OptTraceback) -> None: self.remove()
+
+  def remove(self) -> None:
+    'Unregister the handler. Repeated calls have no effect.'
+    conn = self.conn
+    if self not in conn._progress_registrations: return
+    with conn._progress_change():
+      conn._progress_registrations.remove(self)
+
+
+
+class QueryDeadline:
+  '''
+  A context manager that interrupts the statements of a connection once a time limit has elapsed.
+
+  The limit guards against heavy queries built from untrusted or exploratory input.
+  The time is measured from entry to the block. Once it has elapsed, each statement in the block is interrupted
+  as soon as it has run `Conn.progress_steps` instructions. See `Conn.add_progress_handler` for the resulting error.
+  `expired` is then true, which tells this deadline apart from other handlers of the connection.
+
+  The deadline is a progress handler, so it combines with other handlers and with enclosing deadlines.
+  It is therefore cooperative and does not bound elapsed time strictly; see `Conn.add_progress_handler`.
+  In particular, a statement can still wait for a lock for the whole busy timeout of the connection,
+  a long-running SQL function can use CPU and hold a read lock past the limit, and transaction control is exempt.
+  '''
+
+  def __init__(self, conn:Conn, seconds:float) -> None:
+    self.conn = conn
+    self.seconds = seconds
+    self.end = 0.0
+    self.expired = False
+    self.registration:ProgressRegistration|None = None
+
+
+  def __enter__(self) -> Self:
+    if self.registration: raise ProgrammingError('QueryDeadline.__enter__: the deadline is already active.')
+    self.end = get_time() + self.seconds
+    self.expired = False
+    self.registration = self.conn.add_progress_handler(self._check)
+    return self
+
+
+  def __exit__(self, exc_type:OptTypeBaseExc, exc_value:OptBaseExc, traceback:OptTraceback) -> None:
+    assert self.registration
+    self.registration.remove()
+    self.registration = None
+
+
+  def _check(self, steps:int) -> str|None:
+    if get_time() < self.end: return None
+    self.expired = True
+    return f'time limit of {self.seconds:g} seconds exceeded'
+
+
+
+def is_interrupt(exc:BaseException) -> bool:
+  '''
+  Return whether `exc` reports a statement that was interrupted, by a progress handler or by `Conn.interrupt`.
+
+  For a progress handler, `Conn.interrupt_reason` then holds the reason.
+  '''
+  return isinstance(exc, OperationalError) and getattr(exc, 'sqlite_errorcode', None) == SQLITE_INTERRUPT
+
+
+def _report_unraisable(exc:Exception, msg:str, obj:object) -> None:
+  '''
+  Report an exception that cannot propagate, as the interpreter does through `sys.unraisablehook`.
+
+  The default hook accepts only the interpreter's own argument type, which Python code cannot construct.
+  A replacement hook is called with an equivalent object; otherwise the default output format is written to stderr.
+  '''
+  if sys.unraisablehook is not sys.__unraisablehook__:
+    sys.unraisablehook(SimpleNamespace(exc_type=type(exc), exc_value=exc, exc_traceback=exc.__traceback__, err_msg=msg,
+      object=obj))
+    return
+  print(f'{msg} {obj!r}:', file=stderr)
+  print_exception(exc, file=stderr)
 
 
 def _is_exc_sqlite_busy_family(exc:OperationalError) -> bool:

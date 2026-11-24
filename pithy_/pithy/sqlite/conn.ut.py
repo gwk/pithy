@@ -1,10 +1,12 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
 import sqlite3
+import sys
 from contextlib import closing
-from typing import Any
+from threading import Thread
+from typing import Any, Callable
 
-from pithy.sqlite.conn import _backoff_ceiling, _is_exc_sqlite_busy_family, Conn
+from pithy.sqlite.conn import _backoff_ceiling, _is_exc_sqlite_busy_family, Conn, is_interrupt
 from utest import utest, utest_exc, utest_run, utest_val
 
 
@@ -191,3 +193,191 @@ def _test_exit_transaction_handling() -> None:
     utest_val(False, conn.in_transaction, 'failed commit rolled back')
     utest_val(True, conn.transaction_time > 0, 'failed commit recorded transaction_time')
     utest(0, conn.execute('SELECT count() FROM c').one_col, _utest_label='failed commit left no rows')
+
+
+endless = 'WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT COUNT(*) FROM r'
+bounded = 'WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 100000) SELECT COUNT(*) FROM r'
+
+
+def run_interrupted(conn:Conn, sql:str) -> str:
+  'Run a statement that is expected to be interrupted and return the reason.'
+  try: conn.execute(sql)
+  except sqlite3.OperationalError as e:
+    if not is_interrupt(e): raise
+    return conn.interrupt_reason
+  raise AssertionError('Expected the statement to be interrupted.')
+
+
+# Deadline: a statement that outlasts the limit is interrupted, and the handler is removed on exit.
+@utest_run
+def _test_deadline() -> None:
+  with closing(make_conn()) as conn:
+    with conn.deadline(60) as deadline:
+      utest(0, conn.execute('SELECT count() FROM t').one_col, _utest_label='query within the deadline')
+    utest_val(False, deadline.expired, 'deadline not expired')
+
+    with conn.deadline(0.01) as deadline:
+      utest_exc(sqlite3.OperationalError('interrupted'), conn.execute, endless)
+      utest('time limit of 0.01 seconds exceeded', run_interrupted, conn, endless)
+    utest_val(True, deadline.expired, 'deadline expired')
+    utest(100000, conn.execute(bounded).one_col, _utest_label='handler removed on exit')
+
+    # An enclosing deadline stays in force inside a nested one.
+    with conn.deadline(0.01) as outer, conn.deadline(60) as inner:
+      utest('time limit of 0.01 seconds exceeded', run_interrupted, conn, endless)
+    utest_val((True, False), (outer.expired, inner.expired), 'outer deadline expired')
+
+
+# Progress handlers: all run, any reason interrupts, and each is removed individually.
+@utest_run
+def _test_progress_handlers() -> None:
+  with closing(make_conn()) as conn:
+    conn.progress_steps = 100
+    steps_seen:list[int] = []
+    def counter(steps:int) -> None: steps_seen.append(steps)
+
+    budget = 5000
+    def step_budget(steps:int) -> str|None:
+      nonlocal budget
+      budget -= steps
+      return 'step budget exceeded' if budget <= 0 else None
+
+    counting = conn.add_progress_handler(counter)
+    with conn.add_progress_handler(step_budget):
+      utest('step budget exceeded', run_interrupted, conn, endless)
+      utest_val([100] * 50, steps_seen, 'both handlers ran until the interrupt')
+      with conn.add_progress_handler(lambda steps: 'second reason'):
+        utest('step budget exceeded; second reason', run_interrupted, conn, endless)
+
+    # A changed interval is passed to the handlers.
+    steps_seen.clear()
+    conn.progress_steps = 1000
+    utest(100000, conn.execute(bounded).one_col, _utest_label='remaining handler does not interrupt')
+    utest(True, bool, steps_seen, _utest_label='remaining handler called')
+    utest({1000}, set, steps_seen, _utest_label='handlers receive the new interval')
+    utest_exc(ValueError('Conn.progress_steps must be positive; received 0.'), setattr, conn, 'progress_steps', 0)
+
+    counting.remove()
+    counting.remove()
+    steps_seen.clear()
+    conn.execute(bounded).one_col()
+    utest_val([], steps_seen, 'removed handler not called')
+
+    # The standard method is rejected, and leaves the added handlers in force.
+    with conn.add_progress_handler(lambda steps: 'guard'):
+      for args in [(lambda: 1, 1), (None, 0)]:
+        utest_exc(sqlite3.ProgrammingError('Conn.set_progress_handler() is unsupported; use Conn.add_progress_handler().'),
+          conn.set_progress_handler, *args)
+      utest('guard', run_interrupted, conn, endless)
+
+
+# Transaction control completes while a handler requests an interrupt.
+@utest_run
+def _test_progress_handlers_spare_transaction_control() -> None:
+  with closing(make_conn()) as conn:
+    conn.progress_steps = 1
+    armed = False
+    with conn.add_progress_handler(lambda steps: 'stop' if armed else None):
+      # A pending insert is rolled back when a later statement is interrupted.
+      try:
+        with conn:
+          conn.run_effect('INSERT INTO t (x) VALUES (1)')
+          utest(1, conn.execute('SELECT count() FROM t').one_col, _utest_label='insert pending')
+          armed = True
+          conn.execute('SELECT count() FROM t')
+      except sqlite3.OperationalError as e: utest(True, is_interrupt, e)
+      else: raise AssertionError('Expected the select to be interrupted.')
+      utest_val(False, conn.in_transaction, 'rollback completed')
+
+      # BEGIN and COMMIT are not interrupted; the statement between them is.
+      try:
+        with conn: utest('stop', run_interrupted, conn, 'SELECT count() FROM t')
+      except sqlite3.OperationalError: raise AssertionError('Expected BEGIN and COMMIT to complete.')
+      utest_val(False, conn.in_transaction, 'commit completed')
+
+    utest(0, conn.execute('SELECT count() FROM t').one_col, _utest_label='insert rolled back')
+
+
+# On a shared connection, each thread's exemption for transaction control is independent of the other threads.
+@utest_run
+def _test_progress_suspension_is_per_thread() -> None:
+  with closing(Conn(':memory:', mode='memory', check_same_thread=False)) as conn:
+    conn.progress_steps = 1
+    result:list[Any] = []
+    def other_thread() -> None:
+      result.append(run_interrupted(conn, 'SELECT 42'))
+      # Overlapping transaction control on this thread, as when both threads retry BEGIN IMMEDIATE.
+      conn._progress_local.suspended = True
+      result.append(conn.execute('SELECT 42').one_col())
+      conn._progress_local.suspended = False
+
+    with conn.deadline(0):
+      conn._progress_local.suspended = True # As `Conn.__enter__` does while it retries BEGIN IMMEDIATE.
+      try:
+        utest(42, conn.execute('SELECT 42').one_col, _utest_label='exempt on the suspending thread')
+        thread = Thread(target=other_thread)
+        thread.start()
+        thread.join()
+        utest_val(['time limit of 0 seconds exceeded', 42], result, 'other thread: handlers kept, then its own exemption')
+        utest(42, conn.execute('SELECT 42').one_col, _utest_label='still exempt after the other thread finished')
+      finally:
+        conn._progress_local.suspended = False
+      utest('time limit of 0 seconds exceeded', run_interrupted, conn, 'SELECT 42')
+
+
+# A registration change that SQLite rejects leaves the previous state in force.
+@utest_run
+def _test_progress_registration_wrong_thread() -> None:
+  def in_thread(fn:Callable[[],Any]) -> BaseException|None:
+    result:list[BaseException] = []
+    def run() -> None:
+      try: fn()
+      except BaseException as e: result.append(e)
+    thread = Thread(target=run)
+    thread.start()
+    thread.join()
+    return result[0] if result else None
+
+  with closing(make_conn()) as conn:
+    conn.progress_steps = 100
+    registration = conn.add_progress_handler(lambda steps: 'guard')
+    utest(sqlite3.ProgrammingError, type, in_thread(registration.remove))
+    utest('guard', run_interrupted, conn, endless)
+    utest(sqlite3.ProgrammingError, type, in_thread(lambda: setattr(conn, 'progress_steps', 7)))
+    utest_val(100, conn.progress_steps, 'interval unchanged')
+    registration.remove()
+
+    utest(sqlite3.ProgrammingError, type, in_thread(lambda: conn.add_progress_handler(lambda steps: 'stray')))
+    utest(100000, conn.execute(bounded).one_col, _utest_label='rejected handlers not registered')
+    registration = conn.add_progress_handler(lambda steps: None)
+    utest(100000, conn.execute(bounded).one_col, _utest_label='rejected handlers not called later')
+    registration.remove()
+
+
+# Conn.interrupt clears the reason left by an earlier progress handler.
+@utest_run
+def _test_interrupt_clears_reason() -> None:
+  with closing(make_conn()) as conn:
+    with conn.deadline(0.01):
+      utest('time limit of 0.01 seconds exceeded', run_interrupted, conn, endless)
+    conn.interrupt()
+    utest_val('', conn.interrupt_reason)
+
+
+# A handler that raises or returns a non-string is reported to the unraisable hook, and the statement is interrupted.
+@utest_run
+def _test_progress_handler_bugs() -> None:
+  reported:list[Any] = []
+  prev_hook = sys.unraisablehook
+  sys.unraisablehook = reported.append
+  try:
+    with closing(make_conn()) as conn:
+      def raises(steps:int) -> None: raise KeyError('bug')
+      with conn.add_progress_handler(raises), conn.add_progress_handler(lambda steps: 'other reason'):
+        utest('progress handler raised KeyError; other reason', run_interrupted, conn, endless)
+      with conn.add_progress_handler(lambda steps: False): # type: ignore[arg-type, return-value]
+        utest('progress handler raised TypeError', run_interrupted, conn, endless)
+  finally:
+    sys.unraisablehook = prev_hook
+  utest_val([KeyError, TypeError], [args.exc_type for args in reported], 'reported exception types')
+  utest_val('Exception ignored in sqlite progress handler', reported[0].err_msg)
