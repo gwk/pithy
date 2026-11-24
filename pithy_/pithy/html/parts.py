@@ -18,18 +18,21 @@ _context_keywords_ = ['components', 'dark mode', 'htmx', 'json visualization', '
 
 
 def pagination_control(*, count:int|None, limit:int, offset:int, href:str='', hx_get:str='', params:Mapping[str,Any],
- link_attrs:MuAttrs|None=None, noun:str='result') -> Div:
+ link_attrs:MuAttrs|None=None, noun:str='result', page_count:int|None=None) -> Div:
   """
   Generate a pagination control component.
 
   Args:
-    count (int | None): Total count of results. None if the query failed.
+    count (int | None): Total count of results. None if the query failed or the total is unknown.
     limit (int): Maximum number of results per page.
     offset (int): Offset of the current page.
     href (str): Base URL for pagination links.
     hx_get (str): hx-get attribute for pagination links (mutually exclusive with `href`).
     params (Mapping[str, str]): Parameters for generating pagination links.
     noun (str): Singular name for a result row, pluralized by appending "s".
+    page_count (int | None): Number of results on the current page. Pass it to support an unknown total:
+      when `count` is None, the control then states the range without a total and omits the last page link.
+      The next page link is present whenever the page is full, so it can lead to an empty page.
 
   Returns:
     Div: Pagination control component as a Div element.
@@ -54,36 +57,50 @@ def pagination_control(*, count:int|None, limit:int, offset:int, href:str='', hx
   msg = Span(cl='msg')
   div = Div(*icons, msg, cl='pagination-control')
 
-  if count is None:
+  if count is None and page_count is not None:
+    if page_count: msg.append(f'{noun.capitalize()}s {offset + 1:,}-{offset + page_count:,}; total unknown.')
+    elif offset: msg.append(f'No {noun}s at this offset.')
+    else: msg.append(f'No {noun}s.')
+    url_key, url = _pagination_url(href, hx_get, params)
+    if offset > 0:
+      first[url_key] = f'{url}offset=0'
+      prev[url_key]  = f'{url}offset={max(0, offset - limit)}'
+    if page_count >= limit:
+      next_[url_key] = f'{url}offset={offset + limit}'
+  elif count is None:
     msg.append('Query failed.')
   elif count == 0:
     msg.append(f'No {noun}s.')
-  elif count <= limit:
+  elif count <= limit and offset == 0:
     msg.append(f'{count} {noun}{"" if count == 1 else "s"}.')
   else:
     s = offset + 1
     l = min(offset + limit, count)
-    msg.append(f'{s:,}-{l:,} of {count:,} {noun}s.')
+    if offset < count: msg.append(f'{s:,}-{l:,} of {count:,} {noun}s.')
+    else: msg.append(f'No {noun}s at this offset.')
 
-    use_hx = bool(hx_get)
-    url_key = 'hx-get' if use_hx else 'href'
-    url = hx_get if use_hx else href
-    if '#' in url: raise ValueError("`href`/`hx_get` cannot contain fragment character '#'")
-    if '?' not in url: url += '?'
-    elif not url.endswith('&'): url += '&'
-    qp = f'{urlencode(tuple((k, str(v)) for k, v in params.items() if k != 'offset'))}'
-    if qp: url += f'{qp}&'
-
+    url_key, url = _pagination_url(href, hx_get, params)
+    last_offset = (count - 1) // limit * limit
     if offset > 0:
       first[url_key] = f'{url}offset=0'
-      prev[url_key]  = f'{url}offset={max(0, offset - limit)}'
+      prev[url_key]  = f'{url}offset={min(last_offset, max(0, offset - limit))}'
     if l < count:
-      rem = count % limit
-      last_offset = count - (rem or limit)
       next_[url_key] = f'{url}offset={offset + limit}'
       last[url_key]  = f'{url}offset={last_offset}'
 
   return div
+
+
+def _pagination_url(href:str, hx_get:str, params:Mapping[str,Any]) -> tuple[str,str]:
+  'Return the link attribute name and the URL prefix to which `offset=N` is appended.'
+  use_hx = bool(hx_get)
+  url = hx_get if use_hx else href
+  if '#' in url: raise ValueError("`href`/`hx_get` cannot contain fragment character '#'")
+  if '?' not in url: url += '?'
+  elif not url.endswith('&'): url += '&'
+  qp = f'{urlencode(tuple((k, str(v)) for k, v in params.items() if k != 'offset'))}'
+  if qp: url += f'{qp}&'
+  return ('hx-get' if use_hx else 'href'), url
 
 
 def theme_selector(**label_attrs:Any) -> Label:
