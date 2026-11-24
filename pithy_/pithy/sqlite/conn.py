@@ -253,10 +253,12 @@ class Conn(sqlite3.Connection):
 
   def close(self) -> None:
     '''
-    Close the connection. This override sets `self.closed` to True prior to calling `super().close()`.
+    Close the connection. This override sets `self.closed` to True once `super().close()` has succeeded.
+
+    A failed close, e.g. from a thread that does not own the connection, leaves the connection open and usable.
     '''
-    self.closed = True
     super().close()
+    self.closed = True
 
 
   def closing(self) -> contextlib.closing[Self]:

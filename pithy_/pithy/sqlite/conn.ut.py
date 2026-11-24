@@ -325,6 +325,25 @@ def _test_progress_suspension_is_per_thread() -> None:
       utest('time limit of 0 seconds exceeded', run_interrupted, conn, 'SELECT 42')
 
 
+# A failed close leaves the connection open, so later handlers are still installed.
+@utest_run
+def _test_failed_close() -> None:
+  with closing(make_conn()) as conn:
+    error:list[BaseException] = []
+    def close() -> None:
+      try: conn.close()
+      except sqlite3.ProgrammingError as e: error.append(e)
+    thread = Thread(target=close)
+    thread.start()
+    thread.join()
+    utest(1, len, error, _utest_label='close rejected from another thread')
+    utest_val(False, conn.closed, 'connection still open')
+    conn.progress_steps = 1
+    with conn.deadline(0):
+      utest('time limit of 0 seconds exceeded', run_interrupted, conn, 'SELECT 42')
+  utest_val(True, conn.closed, 'closed after a successful close')
+
+
 # A registration change that SQLite rejects leaves the previous state in force.
 @utest_run
 def _test_progress_registration_wrong_thread() -> None:
