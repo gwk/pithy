@@ -1,5 +1,6 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
+import re
 from collections import Counter
 from dataclasses import replace
 from sqlite3 import complete_statement, Error as SqliteError
@@ -18,6 +19,7 @@ from ...html.charts import BarSeries, chart_figure, LinearAxis
 from ...html.parse import linkify
 from ...html.parts import pagination_control
 from ...sqlite import Conn, Row
+from ...sqlite.conn import is_interrupt
 from ...sqlite.keywords import sqlite_keywords
 from ...sqlite.parse import sql_parse_schema_table
 from ...sqlite.schema import Column, Schema, Table
@@ -26,10 +28,20 @@ from .vis import CellRenderFn, ValRenderFn, Vis
 
 
 _context_keywords_ = ['aggregate queries', 'database browser', 'foreign keys', 'group by', 'html table', 'pagination',
-  'query interface', 'query plan', 'read only', 'sql', 'sqlite', 'starlette']
+  'query interface', 'query plan', 'query timeout', 'read only', 'sql', 'sqlite', 'starlette']
 
 
 count_order = 'COUNT(*) DESC'
+
+default_limit = 100
+max_limit = 1000
+'The largest accepted `limit`. It bounds the size of the rendered table and chart.'
+
+default_query_timeout = 2.0
+'The default time limit in seconds for the queries of one `DbView.render` call.'
+
+count_order_re = re.compile(r'\s*COUNT\(\*\)(?:\s+(ASC|DESC))?\s*(?:,|$)', re.IGNORECASE)
+'Matches an order clause whose first term is the group count. Group 1 is the direction, if stated.'
 
 
 class TableAbbrs:
@@ -76,6 +88,13 @@ class DbView:
   the checked columns and custom expressions are the group keys. An empty selection counts all filtered rows.
   Set `visualize=bar` to chart those counts in query order on the current results page.
 
+  The form describes one query. `limit` and `offset` are its LIMIT and OFFSET clauses, and they also define the results page.
+  Two guards bound the cost of a request. `limit` cannot exceed `max_limit`, which bounds the rendered output.
+  The queries of one `render` call share a time limit of `query_timeout` seconds, which bounds the work done by SQLite;
+  pass None to disable it. A query that exceeds the time limit is reported as an error.
+  The time limit is cooperative and does not cover lock waits; see `pithy.sqlite.conn.QueryDeadline`.
+  If only the total count exceeds it, the results page is shown without a total.
+
   The `custom`, `where` and `order_by` parameters accept raw SQL, so the endpoint must be restricted to trusted users.
   `render` refuses connections that do not have `PRAGMA query_only` set.
   Note that `mode='ro'` alone is insufficient, because it still permits writes to temp tables and writable attached databases.
@@ -85,9 +104,11 @@ class DbView:
     schemas:Iterable[Schema],
     vis: dict[str,dict[str,dict[str,Vis|bool]]], # Maps schema -> table -> column -> Vis|bool.
     order_by: dict[str,dict[str,str]]|None=None,
+    query_timeout: float|None=default_query_timeout,
   ) -> None:
 
     self.schemas = { s.name : s for s in schemas }
+    self.query_timeout = query_timeout
     self.validate_vis(vis)
 
     def _vis_for(schema:str, table:str, col:str) -> Vis:
@@ -149,10 +170,20 @@ class DbView:
 
     Load `dbview.css`, `dbview.js` and `charts.css` from `pithy.web.static`, e.g. `/static/pithy/dbview.js`.
     The view uses external scripts. Charts set their geometry with inline style attributes.
+
+    The time limit is a progress handler of `conn`; see `pithy.sqlite.conn.QueryDeadline`.
+    Other progress handlers of the connection stay in force, and their interruptions are reported in the same way.
     '''
     if not conn.run('PRAGMA query_only').one_col():
       raise ValueError('DbView.render requires a connection with PRAGMA query_only set.')
 
+    if self.query_timeout is None: return self.render_view(request, conn)
+    with conn.deadline(self.query_timeout):
+      return self.render_view(request, conn)
+
+
+  def render_view(self, request:Request, conn:Conn) -> Div:
+    'Render the view for `render`, which has established the time limit on `conn`.'
     path = request.url.path
     params = request.query_params
     mode = params.get('mode', 'rows')
@@ -177,7 +208,7 @@ class DbView:
           description = conn.run(f'SELECT {custom}\nFROM {table_name} AS {abbrs.table_abbr} LIMIT 0').description
           custom_names = tuple(col[0] for col in description)
         except (SqliteError, ValueError) as e:
-          input_error = f'Invalid custom columns: {e}'
+          input_error = query_error('Invalid custom columns', e, conn)
 
       en_col_names = {col.name for col in table.columns if prefix + col.name in params}
       if not en_col_names and not counting and not custom:
@@ -248,12 +279,12 @@ class DbView:
       Input(name='order_by', type='search', value=order_by, cl='clear-on-table-change',
         data_group_order=group_order, data_count_order=count_order),
 
-      Label('Limit:'),
-      Div(Input(name='limit', type='search', value=params.get('limit', '100'), data_default=100,
-        cl='clear-on-table-change')),
+      Label('Limit:', for_='dbview-limit'),
+      Div(Input(id='dbview-limit', name='limit', type='number', min=1, max=max_limit,
+        value=params.get('limit') or default_limit, data_default=default_limit, cl='clear-on-table-change')),
 
-      Label('Offset:'),
-      Div(Input(name='offset', type='search', value=params.get('offset', '0'), data_default=0,
+      Label('Offset:', for_='dbview-offset'),
+      Div(Input(id='dbview-offset', name='offset', type='number', min=0, value=params.get('offset') or 0, data_default=0,
         cl='clear-on-table-change')),
     )
 
@@ -348,13 +379,14 @@ class DbView:
 
     `custom` is the stripped Custom parameter and `custom_names` are the result column names that it produces.
     In Count mode, `order_by` should name the group keys so that the order of tied groups is stable.
+    If the count of the total is interrupted after the query succeeded, the page is rendered without a total.
     '''
     distinct = not counting and bool(params.get('distinct'))
     show_bars = counting and params.get('visualize') == 'bar'
     en_cols = [col for col in table.columns if col.name in en_col_names]
     where = params.get('where', '')
 
-    limit = int_param(params, 'limit', default=100, min=1)
+    limit = int_param(params, 'limit', default=default_limit, min=1, max=max_limit)
     offset = int_param(params, 'offset', default=0, min=0)
 
     table_vis = self.vis[schema.name][table.name]
@@ -379,7 +411,7 @@ class DbView:
     try:
       plan = fmt_query_plan(c.run(f'EXPLAIN QUERY PLAN {query}'))
     except (SqliteError, ValueError) as e:
-      error = f'Explain query failed: {e}'
+      error = query_error('Explain query failed', e, conn)
       plan = ''
 
     rows = []
@@ -393,7 +425,7 @@ class DbView:
             label = ' / '.join(cell.text or 'EMPTY' for cell in cells[:-1]) or 'Total'
             points.append((label, row[-1]))
       except (SqliteError, ValueError) as e:
-        error = f'Query failed: {e}'
+        error = query_error('Query failed', e, conn)
 
     count:int|None = None
     if not error:
@@ -407,7 +439,8 @@ class DbView:
             count_query = f'SELECT COUNT(){from_clause}{where_clause}'
           count = c.run(count_query).one_col()
         except (SqliteError, ValueError) as e:
-          error = f'Count query failed: {e}'
+          if not is_interrupt(e): error = f'Count query failed: {e}'
+          #^ The rows are already in hand, so a count that exceeds the time limit leaves the total unknown.
 
 
     parts:list[HtmlNode] = [
@@ -420,14 +453,9 @@ class DbView:
     if error:
       parts.append(Details(Summary('Error'), Pre(cl='detail', _=error), open=''))
     else:
-      if points:
-        # Group keys can share display text. Number the groups on such pages to give each bar a unique category.
-        if len({label for label, _ in points}) < len(points):
-          points = [(f'{i}. {label}', n) for i, (label, n) in enumerate(points, offset + 1)]
-        y = LinearAxis(tick_step=1 if max(n for _, n in points) <= 10 else 0)
-        parts.append(chart_figure(title='Count', y=y, series=[BarSeries(name='Count', points=points)]))
+      if points: parts.append(count_chart(points, offset=offset, total=count, order_by=order_by))
       pagination = pagination_control(count=count, limit=limit, offset=offset, params=params,
-        noun='group' if group_keys else 'result')
+        noun='group' if group_keys else 'result', page_count=len(rows))
       parts.append(Div(cl='paginated-table', _=[
         pagination,
         Div(id='results', _=HtmlTable(
@@ -437,6 +465,45 @@ class DbView:
       ]))
 
     return parts
+
+
+def query_error(label:str, exc:Exception, conn:Conn) -> str:
+  'Return the message for a failed query. An interruption is described by the reason that the progress handler gave.'
+  if is_interrupt(exc) and conn.interrupt_reason: return f'{label}: {conn.interrupt_reason}.'
+  return f'{label}: {exc}'
+
+
+def count_chart(points:list[tuple[str,int]], *, offset:int, total:int|None, order_by:str) -> HtmlNode:
+  '''
+  Return the bar chart for one page of Count mode results.
+
+  `points` are the label and count of each group on the page, in query order.
+  `total` is the number of groups in the whole result, or None if it is unknown.
+  '''
+  title = count_chart_title(num=len(points), offset=offset, total=total, order_by=order_by)
+  # Group keys can share display text. Number the groups on such pages to give each bar a unique category.
+  if len({label for label, _ in points}) < len(points):
+    points = [(f'{i}. {label}', n) for i, (label, n) in enumerate(points, offset + 1)]
+  y = LinearAxis(tick_step=1 if max(n for _, n in points) <= 10 else 0)
+  return chart_figure(title=title, y=y, series=[BarSeries(name='Count', points=points)])
+
+
+def count_chart_title(*, num:int, offset:int, total:int|None, order_by:str) -> str:
+  '''
+  Return the chart title for `num` groups starting at `offset`, stating which part of the result they are.
+
+  A chart of the whole result is titled 'Counts'.
+  The first page is 'Top' or 'Bottom' when the first term of `order_by` is the count, descending or ascending.
+  Any other page states its range and quotes `order_by`, because raw SQL cannot be summarized reliably.
+  The total is omitted when it is unknown.
+  '''
+  if offset == 0 and total == num: return 'Counts'
+  of_total = '' if total is None else f' of {total:,}'
+  if offset == 0 and (m := count_order_re.match(order_by)):
+    end = 'Top' if (m[1] or '').upper() == 'DESC' else 'Bottom'
+    return f'Counts, {end} {num:,}{of_total}'
+  order = f', ordered by {order_by}' if order_by else ''
+  return f'Counts, {offset + 1:,}-{offset + num:,}{of_total}{order}'
 
 
 def fmt_query_plan(rows:Iterable[Row]) -> str:
@@ -479,13 +546,14 @@ def unterminated_sql_error(params:QueryParams) -> str:
   return ''
 
 
-def int_param(params:QueryParams, name:str, *, default:int, min:int) -> int:
-  'Parse an optional integer query parameter, raising a 400 error if it is malformed or less than `min`.'
+def int_param(params:QueryParams, name:str, *, default:int, min:int, max:int=(1 << 63) - 1) -> int:
+  'Parse an optional integer query parameter within the supported SQLite range.'
   raw = params.get(name, '')
   if not raw: return default
   try: val = int(raw)
   except ValueError: raise HTTPException(400, f'Invalid {name}: {raw!r}.')
   if val < min: raise HTTPException(400, f'Invalid {name}: {val}; must be at least {min}.')
+  if val > max: raise HTTPException(400, f'Invalid {name}: {val}; must be at most {max}.')
   return val
 
 
