@@ -294,6 +294,16 @@ runTestSuite(async check => {
   const irregular = 'name|n\n---|---\na\\|b|1|extra\n| only |';
   checkEqual('| name | n   |\n| ---- | --- |\n| a\\|b | 1   | extra |\n| only |', reformatMarkdown(irregular).text,
     'Formatting preserves escaped pipes and the contents of ragged rows');
+  // Padding stops at the width limit. Rows that exceed it unpadded get no padding and do not widen the columns.
+  const wide = 'a|b|c\n-|-|-\nlon|longer|c\n' + 'w'.repeat(30) + '|v|u';
+  checkEqual([
+    '| a   | b      | c |',
+    '| --- | ---- | --- |',
+    '| lon | longer | c |',
+    `| ${'w'.repeat(30)} | v | u |`,
+  ].join('\n'), reformatMarkdown(wide, undefined, {maxWidth: 20}).text, 'Formatting pads lines only up to the max width');
+  checkEqual(reformatMarkdown(wide).text, reformatMarkdown(wide, undefined, {maxWidth: 128}).text,
+    'The default max width is 128');
   highlightMarkdown(preview, unaligned, {alignTables: true});
   checkEqual(aligned, preview.textContent, 'Read-only highlighting can opt in to table alignment');
   highlightMarkdown(preview, unaligned);
@@ -310,6 +320,9 @@ runTestSuite(async check => {
   checkEqual(aligned, new FormData(form).get('markdown'), 'Reformat is reflected in form data');
   document.execCommand('undo');
   checkEqual(unaligned, textarea.value, 'Reformat is undoable');
+  editor.value = wide;
+  editor.reformat({maxWidth: 20});
+  checkEqual(reformatMarkdown(wide, undefined, {maxWidth: 20}).text, textarea.value, 'Reformat accepts a max width');
 
   // The textarea must never transform its text.
   for (const text of ['a\\nb\\tc\\r', 'tab\there', '<script>alert(1)</script> & &amp;', '\n\nleading and trailing\n\n', ' ']) {

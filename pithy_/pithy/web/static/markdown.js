@@ -9,6 +9,7 @@
  * For read-only text, call `highlightMarkdown(element, text)` with a regular block element such as a div.
  * Pass `{alignTables: true}` to align the displayed table source.
  * Call `editor.reformat()` to apply formatting to the editor's value.
+ * Both calls accept a `maxWidth` option, the column limit for alignment padding; it defaults to 128.
  *
  * The textarea is ordinary page content: it holds the text, takes all input, and submits with its form.
  * The element adds a coloring layer, drawn over the textarea, that repeats the text as styled spans.
@@ -88,11 +89,11 @@ const mdImageExts = {'image/gif': 'gif', 'image/jpeg': 'jpg', 'image/png': 'png'
  * Line endings are normalized to LF.
  * @param {HTMLElement} element
  * @param {string} text
- * @param {{alignTables?:boolean}} [options]
+ * @param {{alignTables?:boolean, maxWidth?:number}} [options] - `maxWidth` is passed to `reformatMarkdown`.
  */
-function highlightMarkdown(element, text, {alignTables = false} = {}) {
+function highlightMarkdown(element, text, {alignTables = false, maxWidth = mdDefaultMaxWidth} = {}) {
   element.classList.add('md-highlight');
-  if (alignTables) text = reformatMarkdown(text, element).text;
+  if (alignTables) text = reformatMarkdown(text, element, {maxWidth}).text;
   const content = document.createDocumentFragment();
   // Keep line breaks in the text itself so blank lines survive selection and copying.
   for (const line of mdLines(text)) {
@@ -130,14 +131,22 @@ document.fonts.addEventListener('loadingdone', verifyMarkdownFaces);
 document.fonts.addEventListener('loadingerror', verifyMarkdownFaces);
 
 
+/** The default line width limit for formatting, in space columns. */
+const mdDefaultMaxWidth = 128;
+
+
 /**
  * Reformat Markdown source and map offsets from the original text into the result.
  * Currently aligns pipe tables. If provided, `element` supplies the font for measuring text in space columns.
+ *
+ * Alignment padding never extends a line past `maxWidth` columns, because a wrapped line looks worse than a misaligned one.
+ * A line that exceeds the limit without padding gets none; other lines are padded from the left until the limit is reached.
  * @param {string} text
  * @param {HTMLElement} [element]
+ * @param {{maxWidth?:number}} [options]
  */
-function reformatMarkdown(text, element) {
-  const edits = [...mdTableFormatEdits(text, mdColumnMeasure(element))];
+function reformatMarkdown(text, element, {maxWidth = mdDefaultMaxWidth} = {}) {
+  const edits = [...mdTableFormatEdits(text, mdColumnMeasure(element), maxWidth)];
   const parts = [];
   let end = 0;
   for (const edit of edits) {
@@ -285,11 +294,13 @@ class MarkdownEditor extends HTMLElement {
   }
 
 
-  /** Apply automatic Markdown formatting as an edit, preserving the selection. */
-  reformat() {
+  /** Apply automatic Markdown formatting as an edit, preserving the selection.
+   * @param {{maxWidth?:number}} [options] - See `reformatMarkdown`.
+   */
+  reformat({maxWidth = mdDefaultMaxWidth} = {}) {
     const textarea = this.textarea;
     if (!textarea) return;
-    const {text, mapOffset} = reformatMarkdown(textarea.value, textarea);
+    const {text, mapOffset} = reformatMarkdown(textarea.value, textarea, {maxWidth});
     if (text === textarea.value) return;
     const {selectionStart, selectionEnd, selectionDirection} = textarea;
     textarea.select();
@@ -565,51 +576,65 @@ function mdTableCells(line, pipes) {
  * Locate table formatting edits in source order, leaving other blocks and line endings intact.
  * @param {string} text
  * @param {(text:string) => number} measure
+ * @param {number} maxWidth
  * @returns {Generator<MdFormatEdit>}
  */
-function* mdTableFormatEdits(text, measure) {
+function* mdTableFormatEdits(text, measure, maxWidth) {
   /** @type {MdLine[]} */
   let table = [];
   for (const line of mdLines(text)) {
     if (line.table) table.push(line);
     else if (table.length) {
-      yield* mdFormatTable(table, measure);
+      yield* mdFormatTable(table, measure, maxWidth);
       table = [];
     }
   }
-  if (table.length) yield* mdFormatTable(table, measure);
+  if (table.length) yield* mdFormatTable(table, measure, maxWidth);
 }
 
 
 /**
  * Align one table. Preserve the contents of every cell except the divider's hyphen runs.
+ * Each row is padded only within the slack between its unpadded width and `maxWidth`, column by column from the left.
+ * Rows that exceed `maxWidth` unpadded do not contribute to the column widths, since the other rows cannot align with them.
  * @param {MdLine[]} table
  * @param {(text:string) => number} measure
+ * @param {number} maxWidth
  * @returns {Generator<MdFormatEdit>}
  */
-function* mdFormatTable(table, measure) {
+function* mdFormatTable(table, measure, maxWidth) {
   const rows = table.map(line => mdTableCells(line.text, line.pipes).map(cell => ({...cell, width: measure(cell.text)})));
   const divider = mdNonNull(rows[1]);
   const alignments = divider.map(({text}) => ({left: text.startsWith(':'), right: text.endsWith(':')}));
   const widths = alignments.map(({left, right}) => 3 + Number(left) + Number(right));
   for (let row = 0; row < rows.length; row++) {
-    if (row === 1) continue;
-    mdNonNull(rows[row]).forEach(({width}, col) => { widths[col] = Math.max(widths[col] ?? 0, width); });
+    const cells = mdNonNull(rows[row]);
+    if (row === 1 || mdUnpaddedRowWidth(cells.map(({width}) => width)) > maxWidth) continue;
+    cells.forEach(({width}, col) => { widths[col] = Math.max(widths[col] ?? 0, width); });
   }
 
   for (let row = 0; row < rows.length; row++) {
     const cells = mdNonNull(rows[row]);
     if (!cells.length) continue;
     const line = mdNonNull(table[row]);
+    // The divider's hyphen runs are its padding beyond the minimum of three.
+    const minWidths = cells.map((cell, col) => {
+      const {left, right} = alignments[col] ?? {left: false, right: false};
+      return row === 1 ? 3 + Number(left) + Number(right) : cell.width;
+    });
+    let slack = maxWidth - mdUnpaddedRowWidth(minWidths);
     const edit = (/** @type {number} */ start, /** @type {number} */ end, /** @type {string} */ text) =>
       ({start: line.offset + start, end: line.offset + end, text});
     let end = 0;
     let rightPad = '';
     for (let col = 0; col < cells.length; col++) {
       const cell = mdNonNull(cells[col]);
-      const width = mdNonNull(widths[col]);
+      const minWidth = mdNonNull(minWidths[col]);
       const {left, right} = alignments[col] ?? {left: false, right: false};
-      const padding = row === 1 ? 0 : width - cell.width;
+      const fill = Math.max(0, Math.min(mdNonNull(widths[col]) - minWidth, slack));
+      slack -= fill;
+      const width = minWidth + fill;
+      const padding = row === 1 ? 0 : fill;
       const leftPad = right ? (left ? Math.floor(padding / 2) : padding) : 0;
       const gap = (col ? `${rightPad} | ` : '| ') + ' '.repeat(leftPad);
       if (line.text.slice(end, cell.start) !== gap) yield edit(end, cell.start, gap);
@@ -623,6 +648,14 @@ function* mdFormatTable(table, measure) {
     const tail = `${rightPad} |`;
     if (line.text.slice(end) !== tail) yield edit(end, line.text.length, tail);
   }
+}
+
+
+/** Return the width of a table row written as `| a | b |`, given the widths of its cells.
+ * @param {number[]} cellWidths
+ */
+function mdUnpaddedRowWidth(cellWidths) {
+  return 3 * cellWidths.length + 1 + cellWidths.reduce((sum, width) => sum + width, 0);
 }
 
 
