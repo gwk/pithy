@@ -81,6 +81,10 @@ def _() -> None:
   utest_exc(BadRequestError, post, '/markdown/settings.htmx', {'auto_resize': 'true', 'markdown': ''})
 
 
+def width_part(value:bytes) -> tuple[bytes,bytes]:
+  return (b'Content-Disposition: form-data; name="max_width"', value)
+
+
 def file_part(filename:str, content_type:str, data:bytes) -> tuple[bytes,bytes]:
   headers = f'Content-Disposition: form-data; name="attachments"; filename="{filename}"\r\nContent-Type: {content_type}'
   return (headers.encode(), data)
@@ -95,13 +99,14 @@ def _() -> None:
   jpg = b'\xff\xd8\xff second'
   markdown = ('\r\n# <Title> & more\r\n\r\nFirst ![Image 1](attachment:image-1.png) then ![Image 2](attachment:image-2.jpg).\r\n'
     '![Again](attachment:image-1.png) ![Missing](attachment:image-9.png) ![Vector](attachment:image-3.svg)\r\n')
-  body = post_multipart('/markdown/render', (text_headers, markdown.encode()),
+  body = post_multipart('/markdown/render', (text_headers, markdown.encode()), width_part(b'40'),
     file_part('image-1.png', 'image/png', png), file_part('image-2.jpg', 'image/jpeg', jpg),
     file_part('image-3.svg', 'image/svg+xml', b'<svg/>'), file_part('image-4.png', 'image/png', b'unreferenced')).body
   assert isinstance(body, bytes)
   document = JustHTML(body, sanitize=False)
   source = document.query_one('div#markdown-source.md-highlight')
-  assert source is not None
+  assert source is not None and source.attrs is not None
+  utest('40', source.attrs.get, 'data-max-width', _utest_label=repr('The page script reformats to the submitted width'))
   utest(1, len, document.query('script[src="/static/dev/markdown.js"]'))
   utest(markdown.replace('\r\n', '\n'), source.to_text, separator='', strip=False,
     _utest_label=repr('The source is shown as received'))
@@ -120,10 +125,12 @@ def _() -> None:
   assert missing is not None
   utest_val(True, 'image-9.png' in missing.to_text())
 
-  body = post_multipart('/markdown/render', (text_headers, b'No images.')).body
+  body = post_multipart('/markdown/render', (text_headers, b'No images.'), width_part(b'128')).body
   assert isinstance(body, bytes)
   document = JustHTML(body, sanitize=False)
   utest(0, len, document.query('img, ul#markdown-attachments, p#markdown-missing'))
-  utest_exc(BadRequestError, post_multipart, '/markdown/render', file_part('image-1.png', 'image/png', png))
-  utest_exc(BadRequestError, post_multipart, '/markdown/render', (text_headers, b''),
+  utest_exc(BadRequestError, post_multipart, '/markdown/render', file_part('image-1.png', 'image/png', png), width_part(b'128'))
+  utest_exc(BadRequestError, post_multipart, '/markdown/render', (text_headers, b'')) # The width is required.
+  utest_exc(BadRequestError, post_multipart, '/markdown/render', (text_headers, b''), width_part(b'0'))
+  utest_exc(BadRequestError, post_multipart, '/markdown/render', (text_headers, b''), width_part(b'128'),
     (b'Content-Disposition: form-data; name="attachments"', b'not a file'))

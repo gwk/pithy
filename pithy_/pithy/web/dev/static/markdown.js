@@ -3,8 +3,10 @@
 'use strict';
 
 const demoMarkdownEditor = document.getElementById('markdown-editor');
-if (demoMarkdownEditor instanceof MarkdownEditor) {
-  document.getElementById('markdown-reformat')?.addEventListener('click', () => demoMarkdownEditor.reformat());
+const demoMaxWidth = document.getElementById('markdown-max-width');
+if (demoMarkdownEditor instanceof MarkdownEditor && demoMaxWidth instanceof HTMLInputElement) {
+  document.getElementById('markdown-reformat')?.addEventListener('click', () =>
+    demoMarkdownEditor.reformat({maxWidth: parseMaxWidth(demoMaxWidth.value)}));
 }
 
 const markdownSource = document.getElementById('markdown-source');
@@ -22,8 +24,9 @@ function setupSubmission(source, reformat) {
     if (child instanceof Text) offset += child.length;
     else if (child instanceof HTMLImageElement) images.push({image: child, offset});
   }
+  const maxWidth = parseMaxWidth(source.dataset['maxWidth']);
   function render() {
-    const formatted = reformat.checked ? reformatMarkdown(text, source) : null;
+    const formatted = reformat.checked ? reformatMarkdown(text, source, {maxWidth}) : null;
     highlightMarkdown(source, formatted?.text ?? text);
 
     const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
@@ -40,4 +43,13 @@ function setupSubmission(source, reformat) {
   }
   reformat.addEventListener('change', render);
   render();
+}
+
+
+/** Parse a max width field, falling back to the default for an empty or invalid value.
+ * @param {string|undefined} value
+ */
+function parseMaxWidth(value) {
+  const width = Number.parseInt(value ?? '', 10);
+  return width > 0 ? width : mdDefaultMaxWidth;
 }

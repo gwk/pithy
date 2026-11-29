@@ -39,6 +39,8 @@ body > nav a.current-nav-section-link {
 
 #markdown-settings { margin-bottom: 1em; }
 
+#markdown-max-width { width: 8ch; }
+
 #markdown-source img {
   display: block;
   max-width: 100%;

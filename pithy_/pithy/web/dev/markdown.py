@@ -6,6 +6,7 @@ from hashlib import sha256
 
 from ...html import A, Button, Code, Div, Form, H1, H2, HtmlNode, Img, Input, Label, Li, Main, P, TextArea, Ul
 from ..endpoint import Endpoint
+from ..errors import BadRequestError
 from ..request import Request, UploadedFile
 from ..response import HtmlResponse, HtmxResponse
 from .pages import dev_page
@@ -55,6 +56,10 @@ attachment_ref_re = re.compile(r'!\[[^\]\n]*\]\(attachment:([\w.-]+)\)')
 embeddable_types = frozenset({'image/gif', 'image/jpeg', 'image/png', 'image/webp'})
 
 
+# The default line width limit for reformatting; it matches `mdDefaultMaxWidth` in markdown.js.
+default_max_width = 128
+
+
 def markdown_editor(*, markdown:str|None, auto_resize:bool=False) -> HtmlNode:
   '''
   The `markdown-editor` element defined by `pithy/web/static/markdown.js`.
@@ -93,14 +98,17 @@ def dev_markdown(request:Request) -> HtmlResponse:
         markdown_editor(markdown=sample_markdown),
         Div(id='markdown-actions', _=[
           Input(type='submit', value='Submit'),
-          Button('Reformat', id='markdown-reformat', type='button')])]),
+          Button('Reformat', id='markdown-reformat', type='button'),
+          Label('Max width ', Input(id='markdown-max-width', type='number', name='max_width', value=str(default_max_width),
+            min='1', required=True))])]),
       Ul(cl='font-small', _=[
         Li('Paste an image to attach it. The editor inserts a reference such as ',
           Code('![Image 1](attachment:image-1.png)'), ' and lists the image below the text. ',
           'Deleting the reference detaches the image; undo attaches it again.'),
-        Li('Reformat aligns table columns in the source.'),
+        Li('Reformat aligns table columns in the source. ',
+          'Padding stops before a line exceeds the max width, because wrapping looks worse than misalignment.'),
         Li('Submit posts the text and the referenced images as multipart form data. ',
-          'The response highlights the text, aligns tables, and embeds each image after its reference.'),
+          'The response highlights the text, aligns tables to the max width, and embeds each image after its reference.'),
         Li('The settings response morphs only the attributes of the editor element. '
           'The text, selection and undo history are not affected.'),
         Li('The editor is a form control: the textarea submits like any other, and no script is needed to read its value.'),
@@ -129,19 +137,24 @@ class MarkdownRender(Endpoint):
   class Post:
     markdown:str
     attachments:list[UploadedFile]|None # Absent when no image is attached.
+    max_width:int
 
   def post(self, request:Request, fields:Post) -> HtmlResponse:
+    if fields.max_width < 1: raise BadRequestError('max_width must be positive.')
     markdown = fields.markdown.replace('\r\n', '\n') # Form submission encodes textarea line breaks as CRLF.
     return dev_page(title='Markdown Rendering',
       breadcrumbs=[('/', 'Home'), ('/markdown', 'Markdown Editor'), ('/markdown/render', 'Rendering')],
       css_paths=['/static/pithy/markdown.css'], js_paths=['/static/pithy/markdown.js', '/static/dev/markdown.js'],
-      main=render_submission(markdown, fields.attachments or []))
+      main=render_submission(markdown, fields.attachments or [], max_width=fields.max_width))
 
 
-def render_submission(markdown:str, attachments:list[UploadedFile]) -> Main:
-  'Build the submission page with each attached image embedded after its reference.'
+def render_submission(markdown:str, attachments:list[UploadedFile], *, max_width:int) -> Main:
+  '''
+  Build the submission page with each attached image embedded after its reference.
+  `max_width` is passed to the page script as `data-max-width`, for its optional reformatting.
+  '''
   files = {f.filename: f for f in attachments}
-  source = Div(id='markdown-source', cl='md-highlight')
+  source = Div(id='markdown-source', cl='md-highlight', data_max_width=str(max_width))
   missing:list[str] = []
   referenced:set[str] = set()
   pos = 0
