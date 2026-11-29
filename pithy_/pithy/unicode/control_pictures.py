@@ -43,7 +43,7 @@ c0_to_pictures:dict[str,str] = {
 }
 
 c0_del_to_pictures:dict[str,str] = {
-  '\x21' : '␡', # SYMBOL FOR DELETE
+  '\x7F' : '␡', # SYMBOL FOR DELETE
   **c0_to_pictures
 }
 
