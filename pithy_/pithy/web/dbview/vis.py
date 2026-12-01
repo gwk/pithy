@@ -1,6 +1,7 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cached_property
 from typing import Any, Callable
 
@@ -29,7 +30,7 @@ class Vis:
   fk_schema:str = '' # Filled in automatically.
   fk_table:str = '' # Filled in automatically.
   fk_col:str = '' # Filled in automatically.
-  render:Callable[[Any],Any]|None = None
+  render:Callable[[Any],Any]|None = None # If None, DbView uses the `default_renders` entry for the column datatype, if any.
   renders_row:bool = False
 
 
@@ -52,3 +53,14 @@ def dt_split_wrap(dts:str) -> Span:
   d, _, t = dts.partition(' ')
   if not t: return Span(_=d)
   return Span(_=[Span(cl='nowrap', _=d), ' ', Span(cl='nowrap', _=t)])
+
+
+default_renders:dict[type,ValRenderFn] = {
+  datetime: dt_split_wrap,
+}
+'''
+Maps a column datatype to the value renderer that DbView uses when a column's Vis has no `render`.
+
+Only schemas declared in Python can have `datetime` columns; schemas parsed from SQL declare them as `str`.
+To show the raw text of such a column, pass `render=str`.
+'''

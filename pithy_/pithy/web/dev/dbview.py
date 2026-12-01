@@ -19,7 +19,7 @@ from ...sqlite import Conn, Row
 from ...sqlite.schema import Column, Schema, Table
 from ...url import fmt_url
 from ..dbview import DbView
-from ..dbview.vis import dt_split_wrap, Vis
+from ..dbview.vis import Vis
 from ..errors import BadRequestError
 from ..handler import RoutableHandler
 from ..request import Request
@@ -48,7 +48,7 @@ books_table = Table('books', desc='Titles in the demo catalog.', is_strict=True,
   Column('price_cents', int),
   Column('rating', float, is_opt=True),
   Column('isbn', str),
-  Column('added_at', str, desc='Catalog timestamp, formatted as "YYYY-MM-DD HH:MM:SS".'),
+  Column('added_at', datetime, desc='Catalog timestamp; DbView wraps datetime columns between date and time by default.'),
 ))
 
 library_schema = Schema(name='', desc='Demo library catalog.', structures=[authors_table, books_table])
@@ -81,7 +81,6 @@ library_dbview = DbView(
         'price_cents': Vis(cl='num', render=fmt_price),
         'rating': Vis(cl='num'),
         'isbn': Vis(show=False),
-        'added_at': Vis(render=dt_split_wrap),
       },
     },
   },

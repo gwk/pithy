@@ -24,7 +24,7 @@ from ...sqlite.keywords import sqlite_keywords
 from ...sqlite.parse import sql_parse_schema_table
 from ...sqlite.schema import Column, Schema, Table
 from ...sqlite.util import sql_quote_entity as qe, sql_quote_qual_entity as qqe, sql_quote_val as qv
-from .vis import CellRenderFn, ValRenderFn, Vis
+from .vis import CellRenderFn, default_renders, ValRenderFn, Vis
 
 
 _context_keywords_ = ['aggregate queries', 'database browser', 'foreign keys', 'group by', 'html table', 'pagination',
@@ -111,19 +111,19 @@ class DbView:
     self.query_timeout = query_timeout
     self.validate_vis(vis)
 
-    def _vis_for(schema:str, table:str, col:str) -> Vis:
-      try: v = vis[schema][table][col]
-      except KeyError: return Vis(show=True)
-      else:
-        if isinstance(v, Vis):
-          if v.key and not v.fk_schema: # Resolve an unqualified key to the schema of the table being viewed.
-            v = replace(v, key=f'{qe(schema)}.{v.key}' if schema else v.key)
-          return v
-        elif isinstance(v, bool): return Vis(show=v)
-        else: raise TypeError(f'invalid vis; schema={schema!r}, table={table!r}, col={col!r}; vis: {v!r}')
+    def _vis_for(schema:str, table:str, col:Column) -> Vis:
+      v = vis.get(schema, {}).get(table, {}).get(col.name, True)
+      if isinstance(v, bool): v = Vis(show=v)
+      elif isinstance(v, Vis):
+        if v.key and not v.fk_schema: # Resolve an unqualified key to the schema of the table being viewed.
+          v = replace(v, key=f'{qe(schema)}.{v.key}' if schema else v.key)
+      else: raise TypeError(f'invalid vis; schema={schema!r}, table={table!r}, col={col.name!r}; vis: {v!r}')
+      if v.render is None and (render := default_renders.get(col.datatype)):
+        v = replace(v, render=render)
+      return v
 
     self.vis:dict[str,dict[str,dict[str,Vis]]] = {
-      s.name : { t.name : { c.name : _vis_for(s.name, t.name, c.name) for c in t.columns} for t in s.tables } for s in schemas }
+      s.name : { t.name : { c.name : _vis_for(s.name, t.name, c) for c in t.columns} for t in s.tables } for s in schemas }
 
     self.order_by:dict[str,dict[str,str]] = { s.name : {} for s in schemas }
     if order_by:
