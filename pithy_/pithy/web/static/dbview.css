@@ -96,11 +96,6 @@ Each schema's option group is one column of the picker, headed by the group labe
   height: 24em;
 }
 
-.dbview #results {
-  width: 100%;
-  overflow-x: auto;
-}
-
 .dbview #results > table {
   table-layout: auto;
 }

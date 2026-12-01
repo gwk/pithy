@@ -458,7 +458,7 @@ class DbView:
         noun='group' if group_keys else 'result', page_count=len(rows))
       parts.append(Div(cl='paginated-table', _=[
         pagination,
-        Div(id='results', _=HtmlTable(
+        Div(id='results', cl='overflow-x-auto', _=HtmlTable(
           Thead(Tr(_=col_headers)),
           Tbody(_=rows))),
         pagination,
