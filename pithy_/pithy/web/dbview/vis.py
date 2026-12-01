@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from pithy.sqlite.parse import sql_parse_schema_table_column
 
-from ...html import Span, Td
+from ...html import Span, Td, Wbr
 from ...sqlite.util import sql_quote_qual_entity as qqe
 
 
@@ -50,9 +50,16 @@ class Vis:
 
 
 def dt_split_wrap(dts:str) -> Span:
-  d, _, t = dts.partition(' ')
-  if not t: return Span(_=d)
-  return Span(_=[Span(cl='nowrap', _=d), ' ', Span(cl='nowrap', _=t)])
+  '''
+  Render a datetime string so that it can wrap only between the date and the time.
+
+  The separator can be a space or the ISO 8601 `T`. The `T` remains visible and begins the time part.
+  '''
+  d, sep, t = dts.partition(' ')
+  if sep: return Span(_=[Span(cl='nowrap', _=d), ' ', Span(cl='nowrap', _=t)])
+  d, sep, t = dts.partition('T')
+  if sep: return Span(_=[Span(cl='nowrap', _=d), Wbr(), Span(cl='nowrap', _=sep + t)])
+  return Span(_=dts)
 
 
 default_renders:dict[type,ValRenderFn] = {
