@@ -408,6 +408,7 @@ class Transtructor:
       el_ttor = self.transtructor_for(el_type, blank_to_none=blank_to_none)
 
       def transtruct_collection(val:Input, ctx:Ctx) -> Any:
+        if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
         return origin(_transtruct_els(el_ttor, desired_type, val, ctx))
 
       return transtruct_collection
@@ -632,9 +633,10 @@ class Transtructor:
     Returns the prefigure function for the given desired type form, or None if no prefigure function is registered.
     This method uses the MRO of the desired type to find base class implementations,
     so a prefigure registered on a base class applies to its subclasses.
-    Non-class forms such as generic aliases have no MRO and are matched exactly.
+    The exact form is tried first, so a prefigure registered for `list[str]` takes precedence over one registered for `list`.
     '''
-    mro = getattr(datatype, '__mro__', (datatype,))
+    mro = (datatype, *getattr(datatype, '__mro__', ()))
+    #^ A generic alias forwards `__mro__` to its origin class, so the alias itself must be tried explicitly.
     for t in mro:
       try: return self.prefigures[t]
       except KeyError: pass

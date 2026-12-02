@@ -117,6 +117,17 @@ utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], {'a':'1'})
 utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], frozendict({'a':'1'}))
 
 
+# A prefigure registered for a generic collection type reshapes its input; the exact generic alias is the key.
+prefigure_split_ttor = Transtructor(strict=False)
+
+@prefigure_split_ttor.prefigure(list[str])
+def _prefigure_split(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
+  return val.split(',') if isinstance(val, str) else val
+
+utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], 'a,b')
+utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], ['a', 'b'])
+
+
 # A failing element inside a container notes its locus on the exception: the zero-based index for iterables,
 # the entry index for dicts, and the field name for annotated classes.
 
