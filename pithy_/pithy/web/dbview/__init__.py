@@ -2,16 +2,14 @@
 
 import re
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from sqlite3 import complete_statement, Error as SqliteError
-from typing import Any, Iterable
+from typing import Any
 from warnings import warn
 
 from pithy.strings import abbr_initials, str_tree, str_tree_pairs
 from pithy.url import fmt_url
-from starlette.datastructures import QueryParams
-from starlette.exceptions import HTTPException
-from starlette.requests import Request
 
 from ...html import (A, Button, Details, Div, Form, HtmlNode, Input, Label, Legend, MuChild, Optgroup, Option, Pre, Present,
   Select, Selectedcontent, Span, Summary, Table as HtmlTable, Tbody, Td, Th, Thead, Tr)
@@ -24,11 +22,12 @@ from ...sqlite.keywords import sqlite_keywords
 from ...sqlite.parse import sql_parse_schema_table
 from ...sqlite.schema import Column, Schema, Table
 from ...sqlite.util import sql_quote_entity as qe, sql_quote_qual_entity as qqe, sql_quote_val as qv
+from ..errors import BadRequestError
 from .vis import CellRenderFn, default_renders, ValRenderFn, Vis
 
 
 _context_keywords_ = ['aggregate queries', 'database browser', 'foreign keys', 'group by', 'html table', 'pagination',
-  'query interface', 'query plan', 'query timeout', 'read only', 'sql', 'sqlite', 'starlette']
+  'query interface', 'query plan', 'query timeout', 'read only', 'sql', 'sqlite']
 
 
 count_order = 'COUNT(*) DESC'
@@ -164,9 +163,13 @@ class DbView:
                 f'valid names: {fk_table.columns_dict.keys()}')
 
 
-  def render(self, request:Request, conn:Conn) -> Div:
+  def render(self, *, path:str, params:Mapping[str,str], conn:Conn) -> Div:
     '''
-    Render a div representing the controls and optionally the DB query result from the request.
+    Render a div representing the controls and optionally the DB query result for the given query parameters.
+
+    `path` is the URL path of the view, used as the form action and the base of result links.
+    `params` maps each query parameter name to a single value.
+    Invalid parameters raise `pithy.web.errors.BadRequestError`; this module is independent of any web framework.
 
     Load `dbview.css`, `dbview.js` and `charts.css` from `pithy.web.static`, e.g. `/static/pithy/dbview.js`.
     The view uses external scripts. Charts set their geometry with inline style attributes.
@@ -177,20 +180,18 @@ class DbView:
     if not conn.run('PRAGMA query_only').one_col():
       raise ValueError('DbView.render requires a connection with PRAGMA query_only set.')
 
-    if self.query_timeout is None: return self.render_view(request, conn)
+    if self.query_timeout is None: return self.render_view(path=path, params=params, conn=conn)
     with conn.deadline(self.query_timeout):
-      return self.render_view(request, conn)
+      return self.render_view(path=path, params=params, conn=conn)
 
 
-  def render_view(self, request:Request, conn:Conn) -> Div:
+  def render_view(self, *, path:str, params:Mapping[str,str], conn:Conn) -> Div:
     'Render the view for `render`, which has established the time limit on `conn`.'
-    path = request.url.path
-    params = request.query_params
     mode = params.get('mode', 'rows')
-    if mode not in ('rows', 'count'): raise HTTPException(400, f'Invalid query mode: {mode!r}.')
+    if mode not in ('rows', 'count'): raise BadRequestError(f'Invalid query mode: {mode!r}.')
     counting = mode == 'count'
     visualize = params.get('visualize', '') if counting else ''
-    if visualize not in ('', 'bar'): raise HTTPException(400, f'Invalid visualization: {visualize!r}.')
+    if visualize not in ('', 'bar'): raise BadRequestError(f'Invalid visualization: {visualize!r}.')
     prefix = 'g-' if counting else 'c-'
     group_order = ''
     custom = params.get('custom', '').strip()
@@ -353,7 +354,7 @@ class DbView:
       ])
 
 
-  def get_schema_table(self, params:QueryParams) -> tuple[str,Schema,Table]|None:
+  def get_schema_table(self, params:Mapping[str,str]) -> tuple[str,Schema,Table]|None:
 
     # The 'table' param is qualified and quoted, (e.g. 'schema.table' or '"some schema"."some table"').
     # The returned name is normalized so that it matches the generated select options.
@@ -361,18 +362,18 @@ class DbView:
     except KeyError: return None
 
     try: schema_name, table_name = sql_parse_schema_table(full_name)
-    except ValueError as e: raise HTTPException(400, f'Invalid table name: {full_name!r} ({e}).')
+    except ValueError as e: raise BadRequestError(f'Invalid table name: {full_name!r} ({e}).')
 
     try: schema = self.schemas[schema_name]
-    except KeyError: raise HTTPException(400, f'Invalid schema: {schema_name!r}.')
+    except KeyError: raise BadRequestError(f'Invalid schema: {schema_name!r}.')
 
     try: table = schema.tables_dict[table_name]
-    except KeyError: raise HTTPException(400, f'Invalid table: {table_name!r}.')
+    except KeyError: raise BadRequestError(f'Invalid table: {table_name!r}.')
 
     return qqe(schema.name, table.name), schema, table
 
 
-  def render_table(self, *, conn:Conn, schema:Schema, table:Table, abbrs:TableAbbrs, path:str, params:QueryParams,
+  def render_table(self, *, conn:Conn, schema:Schema, table:Table, abbrs:TableAbbrs, path:str, params:Mapping[str,str],
    en_col_names:set[str], order_by:str, counting:bool, custom:str, custom_names:tuple[str,...]) -> list[HtmlNode]:
     '''
     Run the query and return the query, plan, and either the error or the paginated result table.
@@ -533,7 +534,7 @@ def fmt_group_keys(abbr:str, cols:Iterable[Column], table_vis:dict[str,Vis], num
   return ', '.join(keys)
 
 
-def unterminated_sql_error(params:QueryParams) -> str:
+def unterminated_sql_error(params:Mapping[str,str]) -> str:
   '''
   Return an error message if a raw SQL parameter leaves a comment, string or quoted name open.
 
@@ -546,14 +547,14 @@ def unterminated_sql_error(params:QueryParams) -> str:
   return ''
 
 
-def int_param(params:QueryParams, name:str, *, default:int, min:int, max:int=(1 << 63) - 1) -> int:
+def int_param(params:Mapping[str,str], name:str, *, default:int, min:int, max:int=(1 << 63) - 1) -> int:
   'Parse an optional integer query parameter within the supported SQLite range.'
   raw = params.get(name, '')
   if not raw: return default
   try: val = int(raw)
-  except ValueError: raise HTTPException(400, f'Invalid {name}: {raw!r}.')
-  if val < min: raise HTTPException(400, f'Invalid {name}: {val}; must be at least {min}.')
-  if val > max: raise HTTPException(400, f'Invalid {name}: {val}; must be at most {max}.')
+  except ValueError: raise BadRequestError(f'Invalid {name}: {raw!r}.')
+  if val < min: raise BadRequestError(f'Invalid {name}: {val}; must be at least {min}.')
+  if val > max: raise BadRequestError(f'Invalid {name}: {val}; must be at most {max}.')
   return val
 
 

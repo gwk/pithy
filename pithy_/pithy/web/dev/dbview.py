@@ -11,16 +11,12 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from starlette.exceptions import HTTPException
-from starlette.requests import Request as StarletteRequest
-
 from ...html import A, Code, H1, Li, Main, P, Ul
 from ...sqlite import Conn, Row
 from ...sqlite.schema import Column, Schema, Table
 from ...url import fmt_url
 from ..dbview import DbView
 from ..dbview.vis import Vis
-from ..errors import BadRequestError
 from ..handler import RoutableHandler
 from ..request import Request
 from ..response import Response
@@ -104,8 +100,7 @@ class DevDbView(RoutableHandler):
 
   def handle_request(self, request:Request) -> Response:
     with open_library_db().closing() as conn:
-      try: dbview_div = library_dbview.render(starlette_request(request), conn)
-      except HTTPException as e: raise BadRequestError(e.detail) from e
+      dbview_div = library_dbview.render(path=request.path, params=dict(request.query_items), conn=conn)
 
     main = Main(
       H1('DbView'),
@@ -127,19 +122,6 @@ class DevDbView(RoutableHandler):
     return dev_page(title='DbView', main=main, css_paths=['/static/pithy/charts.css', '/static/pithy/dbview.css'],
       js_paths=['/static/pithy/dbview.js'],
       breadcrumbs=[('/', 'Home'), ('/dbview', 'DbView')])
-
-
-def starlette_request(request:Request) -> StarletteRequest:
-  'Adapt a pithy.web Request to the Starlette Request that DbView expects; DbView reads only the path and query params.'
-  return StarletteRequest(scope={
-    'type': 'http',
-    'method': request.method,
-    'scheme': request.scheme,
-    'server': (request.host, request.port),
-    'path': request.path,
-    'query_string': request.query_str.encode(),
-    'headers': [],
-  })
 
 
 def open_library_db() -> Conn:

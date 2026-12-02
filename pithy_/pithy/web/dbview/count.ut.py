@@ -1,24 +1,19 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
-from urllib.parse import urlencode
-
 from pithy.html import Div
 from pithy.web.dbview import count_chart_title, DbView
 from pithy.web.dev.dbview import library_dbview, open_library_db
-from starlette.exceptions import HTTPException
-from starlette.requests import Request
+from pithy.web.errors import BadRequestError
 from utest import utest, utest_exc, utest_seq, utest_val
 
 
-def count_request(*groups:str, **params:str) -> Request:
-  keys = {f'g-{col}': 'on' for col in groups}
-  query = urlencode({'table': 'books', 'mode': 'count', **keys, **params})
-  return Request({'type': 'http', 'path': '/dbview', 'headers': [], 'query_string': query.encode()})
+def count_params(*groups:str, **params:str) -> dict[str,str]:
+  return {'table': 'books', 'mode': 'count', **{f'g-{col}': 'on' for col in groups}, **params}
 
 
 def render(*groups:str, **params:str) -> Div:
   with open_library_db().closing() as conn:
-    return library_dbview.render(count_request(*groups, **params), conn)
+    return library_dbview.render(path='/dbview', params=count_params(*groups, **params), conn=conn)
 
 
 def page(*groups:str, **params:str) -> tuple[str,list[list[str]]]:
@@ -34,8 +29,8 @@ utest(('No groups.', []), page, 'year', where='0')
 utest(('1-2 of 32 groups.', [['Jane Austen', '5'], ['Charles Dickens', '5']]), page, 'author_id', limit='2')
 utest(('3-4 of 32 groups.', [['Fyodor Dostoevsky', '4'], ['NULL', '3']]), page, 'author_id', limit='2', offset='2')
 utest(('No groups at this offset.', []), page, 'author_id', limit='2', offset='40')
-utest_exc(HTTPException(400, 'Invalid limit: 1001; must be at most 1000.'), page, limit='1001')
-utest_exc(HTTPException(400, 'Invalid limit: 0; must be at least 1.'), page, limit='0')
+utest_exc(BadRequestError('Invalid limit: 1001; must be at most 1000.'), page, limit='1001')
+utest_exc(BadRequestError('Invalid limit: 0; must be at least 1.'), page, limit='0')
 utest(('2 groups.', [['NULL', '3'], ['31', '1']]), page, 'author_id', where='author_id IS NULL OR author_id=31')
 
 # Ties sort by all selected keys in schema order.
@@ -89,7 +84,8 @@ utest('Counts, 6-7', count_chart_title, num=2, offset=5, total=None, order_by=''
 # A query that exceeds the time limit is reported as an error.
 endless = '(WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT COUNT(*) FROM r)'
 with open_library_db().closing() as conn:
-  view = DbView(library_dbview.schemas.values(), vis={}, query_timeout=0.01).render(count_request(where=endless), conn)
+  view = DbView(library_dbview.schemas.values(), vis={}, query_timeout=0.01).render(path='/dbview',
+    params=count_params(where=endless), conn=conn)
 utest_val('Query failed: time limit of 0.01 seconds exceeded.', list(view.find_all('pre'))[-1].text)
 utest_seq([], view.find_all, 'tbody')
 
@@ -107,7 +103,8 @@ for offset, msg in [('0', 'Groups 1-2; total unknown.'), ('2', 'Groups 3-4; tota
     conn.set_trace_callback(trace)
     conn.progress_steps = 1
     with conn.add_progress_handler(lambda steps: 'count interrupted' if counting else None):
-      view = library_dbview.render(count_request('author_id', limit='2', offset=offset, visualize='bar'), conn)
+      view = library_dbview.render(path='/dbview',
+        params=count_params('author_id', limit='2', offset=offset, visualize='bar'), conn=conn)
     utest_val('count interrupted', conn.interrupt_reason)
     utest_val(msg, view.find_first(cl='msg').text)
     utest(2, num_rows, view)
