@@ -100,6 +100,10 @@ class Transtructor:
   For a struct-like desired type, such an input is treated as a single positional argument.
   Register a prefigure for the desired collection type to split or decode such input explicitly.
 
+  Mapping input is likewise rejected for a desired collection type that is not itself a mapping,
+  because iterating a mapping yields only its keys and silently discards the values.
+  Pass the `keys()`, `values()` or `items()` view of the mapping to convert that view.
+
   Use @transtructor.selector and @transtructor.prefigure to register custom helper functions on a transtructor instance.
   Both dispatch on the desired (output) type, not on the runtime type of the input value.
   Registration is keyed by a type, and lookup walks that desired type's MRO, so a function registered on a base class
@@ -251,6 +255,7 @@ class Transtructor:
    ) -> TranstructFn[Desired]:
 
       rejects_atoms = issubclass(class_, _collection_bases) # A bare collection class would otherwise iterate the atom.
+      rejects_mappings = rejects_atoms and not issubclass(class_, (dict, frozendict))
       checks_pairs = class_ in (dict, frozendict)
       #^ Exact classes only, because a subclass constructor can give its iterable argument another meaning, as Counter does.
 
@@ -258,7 +263,8 @@ class Transtructor:
         if prefigure_fn: val = prefigure_fn(class_, val, ctx)
 
         if type(val) is class_: return val # Already the correct type. Note that this causes referential aliasing.
-        if rejects_atoms and isinstance(val, atom_types): raise _atom_input_error(class_, val)
+        if rejects_atoms and isinstance(val, atom_types): raise _els_input_error(class_, val)
+        if rejects_mappings and isinstance(val, Mapping): raise _els_input_error(class_, val)
         if checks_pairs and not hasattr(val, 'items'): val = _iter_pairs(val, class_)
         try: return class_(val) # type: ignore[call-arg]
         except Exception as e: raise _TranstructorError(e, class_, val) from (e if dbg_transtruct else None)
@@ -395,7 +401,7 @@ class Transtructor:
 
         try: items = val.items()
         except AttributeError:
-          if isinstance(val, atom_types): raise _atom_input_error(desired_type, val)
+          if isinstance(val, atom_types): raise _els_input_error(desired_type, val)
           #^ Checked eagerly, because errors raised while the items are consumed are replaced by a generic one below.
           if is_counter: return origin(_transtruct_els(key_ctor, desired_type, val, ctx))
           items = _iter_pairs(val, desired_type) # Attempt to use the value as an iterable of key-value pairs.
@@ -712,8 +718,8 @@ def _transtruct_els(el_ttor:TranstructFn[Any], container_type:TypeForm[Any], els
 
 
 def _iter_els(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
-  'Return an iterator over the elements of an input collection, rejecting atom input.'
-  if isinstance(val, atom_types): raise _atom_input_error(desired_type, val)
+  'Return an iterator over the elements of an input collection, rejecting atom and mapping input.'
+  if isinstance(val, atom_types) or isinstance(val, Mapping): raise _els_input_error(desired_type, val)
   return iter(val)
 
 
@@ -728,7 +734,7 @@ def _iter_pairs(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
     yield pair
 
 
-def _atom_input_error(desired_type:TypeForm[Any], val:Input) -> _TranstructTypeError:
+def _els_input_error(desired_type:TypeForm[Any], val:Input) -> _TranstructTypeError:
   return _TranstructTypeError(f'expected a collection of elements for {desired_type}; received {type(val).__qualname__}')
 
 

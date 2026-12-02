@@ -147,6 +147,19 @@ utest(Counter({'ab': 1}), ttor.transtruct, Counter, ['ab']) # Bare Counter takes
 utest(['a', 'b'], ttor.transtruct, list[str], ('a', 'b'))
 utest(bytearray(b'ab'), ttor.transtruct, bytearray, b'ab') # A desired atom type still constructs from atom input.
 
+# Mapping input is rejected for collection types that are not mappings; the views of a mapping are accepted.
+for _mapping in ({'a': 1, 'b': 2}, frozendict(a=1, b=2), Counter(a=1, b=2)):
+  for _desired in (list[str], set[str], frozenset[str], tuple[str,...], tuple[str,str], list, tuple, set, frozenset):
+    utest_exc(TypeError, ttor.transtruct, _desired, _mapping, _utest_label=f'mapping input {type(_mapping).__name__} for {_desired}')
+
+utest(['a', 'b'], ttor.transtruct, list[str], {'a': 1, 'b': 2}.keys())
+utest([1, 2], ttor.transtruct, list[int], {'a': '1', 'b': 2}.values())
+utest([('a', 1), ('b', 2)], ttor.transtruct, list[tuple[str,int]], {'a': '1', 'b': 2}.items())
+utest({'a', 'b'}, ttor.transtruct, set[str], {'a': 1, 'b': 2}.keys())
+utest(['a'], ttor.transtruct, list, {'a': 1}.keys())
+utest({'a': 1}, ttor.transtruct, dict, frozendict(a=1)) # Bare mapping classes still accept mappings.
+utest(Counter(a=2), ttor.transtruct, Counter, {'a': 2})
+
 # For struct-like desired types, atom input is a single positional argument.
 utest(DC0('ab'), ttor.transtruct, DC0, 'ab')
 utest(DC0('ab'), ttor.transtruct, DC0, StrSub('ab'))
