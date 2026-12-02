@@ -1,7 +1,7 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict as dataclass_asdict
 from datetime import date, datetime, time
@@ -94,6 +94,11 @@ class Transtructor:
   This includes `str|None`; declare plain `str` to receive empty strings.
   Only the empty string is treated as blank; handle dataset-specific sentinels such as 'NA' with a prefigure.
   A prefigure or selector that calls back into the transtructor must pass the flag appropriate for the value it passes.
+
+  String and bytes-like input (see `atom_types`) is never iterated to produce the elements of a desired collection type.
+  For example `'ab'` is rejected for `list[str]` instead of converting to `['a', 'b']`.
+  For a struct-like desired type, such an input is treated as a single positional argument.
+  Register a prefigure for the desired collection type to split or decode such input explicitly.
 
   Use @transtructor.selector and @transtructor.prefigure to register custom helper functions on a transtructor instance.
   Both dispatch on the desired (output) type, not on the runtime type of the input value.
@@ -245,10 +250,16 @@ class Transtructor:
   def transtructor_for_unannotated_type(self, class_:type[Desired], prefigure_fn:PrefigureFn|None
    ) -> TranstructFn[Desired]:
 
+      rejects_atoms = issubclass(class_, _collection_bases) # A bare collection class would otherwise iterate the atom.
+      checks_pairs = class_ in (dict, frozendict)
+      #^ Exact classes only, because a subclass constructor can give its iterable argument another meaning, as Counter does.
+
       def transtruct_unannotated_type(val:Input, ctx:Ctx) -> Desired:
         if prefigure_fn: val = prefigure_fn(class_, val, ctx)
 
         if type(val) is class_: return val # Already the correct type. Note that this causes referential aliasing.
+        if rejects_atoms and isinstance(val, atom_types): raise _atom_input_error(class_, val)
+        if checks_pairs and not hasattr(val, 'items'): val = _iter_pairs(val, class_)
         try: return class_(val) # type: ignore[call-arg]
         except Exception as e: raise _TranstructorError(e, class_, val) from (e if dbg_transtruct else None)
 
@@ -268,11 +279,12 @@ class Transtructor:
           if is_namedtuple(args): return class_(**args._asdict())
           if isinstance(args, Mapping): return class_(**args)
 
-          try: it = iter(args)
-          except TypeError: pass
-          else: return class_(*it)
+          if not isinstance(args, atom_types):
+            try: it = iter(args)
+            except TypeError: pass
+            else: return class_(*it)
 
-          return class_(args) # type: ignore[call-arg]
+          return class_(args) # type: ignore[call-arg] # A single positional argument.
 
         except Exception as e: raise _TranstructorError(e, class_, args) from (e if dbg_transtruct else None)
 
@@ -320,7 +332,7 @@ class Transtructor:
         try: return class_(**typed_kwargs)
         except Exception as e: raise _TranstructorError(e, class_, typed_kwargs) from (e if dbg_transtruct else None)
 
-      if type(args) in primitive_transtructors: # Single primitive arg.
+      if type(args) in primitive_transtructors or isinstance(args, atom_types): # Single primitive arg.
         # TODO: optimize by processing and passing directly?
         args = (args,)
 
@@ -375,7 +387,10 @@ class Transtructor:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
 
         try: items = val.items()
-        except AttributeError: items = val # Attempt to use the value as an iterable of key-value pairs.
+        except AttributeError:
+          if isinstance(val, atom_types): raise _atom_input_error(desired_type, val)
+          #^ Checked eagerly, because errors raised while the items are consumed are replaced by a generic one below.
+          items = _iter_pairs(val, desired_type) # Attempt to use the value as an iterable of key-value pairs.
 
         def transtruct_items() -> Iterator[tuple[Any,Any]]:
           for idx, (k, v) in enumerate(items):
@@ -467,7 +482,7 @@ class Transtructor:
       if prefigure_fn: args = prefigure_fn(type_, args, ctx)
 
       typed_args:list[Any] = []
-      for idx, (arg, transtructor) in enumerate(zip_longest(args, transtructors)):
+      for idx, (arg, transtructor) in enumerate(zip_longest(_iter_els(args, type_), transtructors)):
         if arg is None:
           raise _TranstructValueError(f'{type_}: transtructor received too few arguments: {idx}.')
         if transtructor is None:
@@ -680,11 +695,32 @@ def _transtruct_els(el_ttor:TranstructFn[Any], container_type:TypeForm[Any], els
   Transtruct each element of an iterable.
   If an element fails, add a note to the exception giving the zero-based index of the failing element.
   '''
-  for idx, el in enumerate(els):
+  for idx, el in enumerate(_iter_els(els, container_type)):
     try: yield el_ttor(el, ctx)
     except Exception as e:
       e.add_note(f'note: element {idx} of {container_type}')
       raise
+
+
+def _iter_els(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
+  'Return an iterator over the elements of an input collection, rejecting atom input.'
+  if isinstance(val, atom_types): raise _atom_input_error(desired_type, val)
+  return iter(val)
+
+
+def _iter_pairs(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
+  '''
+  Yield the key-value pairs of a non-mapping, non-atom input, rejecting atom pairs.
+  Without the pair check, a two-character string would unpack as a key and a value.
+  '''
+  for idx, pair in enumerate(val):
+    if isinstance(pair, atom_types):
+      raise _TranstructTypeError(f'expected a key-value pair at entry {idx} of {desired_type}; received {type(pair).__qualname__}')
+    yield pair
+
+
+def _atom_input_error(desired_type:TypeForm[Any], val:Input) -> _TranstructTypeError:
+  return _TranstructTypeError(f'expected a collection of elements for {desired_type}; received {type(val).__qualname__}')
 
 
 def is_type_form_refinement(subtype:TypeForm[Any], T:TypeForm[Any]) -> bool:
@@ -873,6 +909,17 @@ def opt_bool(val:Any) -> bool|None:
 def opt_int(val:Any) -> int|None:
   if val in (None, ''): return None
   return int(val)
+
+
+atom_types:tuple[type,...] = (str, bytes, bytearray, memoryview)
+'''
+Input types that are iterable but are treated as single values.
+An input of one of these types is never iterated to produce the elements of a desired collection type.
+'''
+
+
+_collection_bases:tuple[type,...] = (list, tuple, set, frozenset, dict, frozendict, deque)
+# Bare (unparameterized) desired classes deriving from these construct by iterating their argument.
 
 
 primitive_transtructors:dict[TypeForm[Any],TranstructFn[Any]] = {

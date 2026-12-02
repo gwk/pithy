@@ -117,7 +117,38 @@ utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], {'a':'1'})
 utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], frozendict({'a':'1'}))
 
 
+# Atom input (str, bytes, bytearray, memoryview) is never iterated to produce the elements of a collection.
+class StrSub(str): pass
+
+NTU0 = namedtuple('NTU0', 'a') # Untyped namedtuple with a single field.
+
+@dataclass
+class DC0:
+  a:str
+
+for _atom in ('ab', b'ab', bytearray(b'ab'), memoryview(b'ab'), StrSub('ab')):
+  for _desired in (list[str], list[int], set[str], frozenset[str], Counter[str], tuple[str,...], tuple[str,str], tuple[int,int],
+   dict[str,str], list, tuple, set, frozenset):
+    utest_exc(TypeError, ttor.transtruct, _desired, _atom, _utest_label=f'atom input {type(_atom).__name__} for {_desired}')
+
+utest_exc(TypeError, ttor.transtruct, list[list[str]], ['ab']) # The check applies at every depth.
+utest_exc(TranstructorError, ttor.transtruct, dict[str,str], ['ab', 'cd']) # A two-character string is not a key-value pair.
+utest({'a': 'b'}, ttor.transtruct, dict[str,str], [('a', 'b')])
+utest_exc(TranstructorError, ttor.transtruct, dict, ['ab', 'cd']) # Bare dict checks pairs too.
+utest_exc(TranstructorError, ttor.transtruct, frozendict, ['ab', 'cd'])
+utest({'a': 'b'}, ttor.transtruct, dict, [('a', 'b')])
+utest(Counter({'ab': 1}), ttor.transtruct, Counter, ['ab']) # Bare Counter takes elements, not pairs.
+utest(['a', 'b'], ttor.transtruct, list[str], ('a', 'b'))
+utest(bytearray(b'ab'), ttor.transtruct, bytearray, b'ab') # A desired atom type still constructs from atom input.
+
+# For struct-like desired types, atom input is a single positional argument.
+utest(DC0('ab'), ttor.transtruct, DC0, 'ab')
+utest(DC0('ab'), ttor.transtruct, DC0, StrSub('ab'))
+utest(NTU0('ab'), ttor.transtruct, NTU0, 'ab')
+utest_exc(TranstructorError, ttor.transtruct, NTU1, 'ab')
+
 # A prefigure registered for a generic collection type reshapes its input; the exact generic alias is the key.
+# This is the explicit way to convert atom input.
 prefigure_split_ttor = Transtructor(strict=False)
 
 @prefigure_split_ttor.prefigure(list[str])
@@ -126,6 +157,7 @@ def _prefigure_split(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
 
 utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], 'a,b')
 utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], ['a', 'b'])
+utest_exc(TypeError, prefigure_split_ttor.transtruct, list[int], '1,2') # No prefigure is registered for `list[int]`.
 
 
 # A failing element inside a container notes its locus on the exception: the zero-based index for iterables,
