@@ -204,5 +204,9 @@ uninstall:
 update-uv-lock:
   uv lock
 
+# Upgrade all locked dependencies to the newest versions allowed by pyproject.toml.
+upgrade-uv-lock:
+  uv lock --upgrade
+
 utest:
   python3 -m utest {{pkg_srcs}}
