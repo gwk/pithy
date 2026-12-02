@@ -20,7 +20,7 @@ The root `uv.lock` records the resolved workspace dependencies. Use `just check-
 Routine just recipes use `python3` and tools from the caller's `PATH`; they do not select, create, or synchronize a Python environment.
 Both global editable installations and activated virtual environments are supported:
 
-* `just develop-global` installs editable packages and the root development dependency group into `/opt/py/bin/python3`, or `GLOBAL_PYTHON` when set. This installs the declared requirements, rather than synchronizing the environment to `uv.lock`.
+* `just develop-global` installs editable packages and the root development dependency group into `/opt/py/bin/python3`, or `GLOBAL_PYTHON` when set. It installs the versions pinned in `uv.lock`, but does not remove installed packages absent from the lock.
 * `just develop-venv` uses `uv sync --all-packages` to prepare the workspace environment and prints its activation command. Activate that environment before running ordinary recipes.
 * After preparing a workspace environment, `uv run --no-sync just check` selects it for the entire operation without shell activation. Do not embed project-mode `uv run` inside individual recipes.
 
