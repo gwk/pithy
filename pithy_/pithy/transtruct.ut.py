@@ -111,7 +111,13 @@ utest([ntu1], ttor.transtruct, list[NTU1], [nt1])
 utest({'a':1}, ttor.transtruct, dict[str,int], Counter({'a':1}))
 utest({'a':1}, ttor.transtruct, dict[str,int], defaultdict(lambda: 0, {'a':1}))
 
+# Counter: mapping input provides the counts; any other iterable provides elements to count.
 utest(Counter({'a':1}), ttor.transtruct, Counter[str], {'a':'1'})
+utest(Counter({'a':5, 'b':2}), ttor.transtruct, Counter[str], {'a':5, 'b':'2'})
+utest(Counter({1:5}), ttor.transtruct, Counter[int], frozendict({'1':5}))
+utest(Counter({'a':2, 'b':1}), ttor.transtruct, Counter[str], ['a', 'b', 'a'])
+utest(Counter({1:2}), ttor.transtruct, Counter[int], ['1', 1])
+utest_exc(TranstructorError, ttor.transtruct, Counter[str], {'a':'x'}) # Counts must convert to int.
 
 utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], {'a':'1'})
 utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], frozendict({'a':'1'}))

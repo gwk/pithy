@@ -378,8 +378,15 @@ class Transtructor:
     if issubclass(origin, tuple):
       return self.transtructor_for_tuple_type(desired_type, prefigure_fn, origin, type_args, blank_to_none=blank_to_none)
 
-    if issubclass(origin, (dict, frozendict)) and len(type_args) > 1: # Excludes Counter.
-      key_type, val_type = type_args
+    if issubclass(origin, (dict, frozendict)):
+      is_counter = issubclass(origin, Counter) # Counter is a dict subclass.
+      # `Counter[K]` takes one type argument; its values are counts.
+      # Mapping input provides the counts and any other iterable provides elements to count.
+      if is_counter:
+        assert len(type_args) == 1
+        key_type, val_type = type_args[0], int
+      else:
+        key_type, val_type = type_args
       key_ctor = self.transtructor_for(key_type, blank_to_none=blank_to_none)
       val_ctor = self.transtructor_for(val_type, blank_to_none=blank_to_none)
 
@@ -390,6 +397,7 @@ class Transtructor:
         except AttributeError:
           if isinstance(val, atom_types): raise _atom_input_error(desired_type, val)
           #^ Checked eagerly, because errors raised while the items are consumed are replaced by a generic one below.
+          if is_counter: return origin(_transtruct_els(key_ctor, desired_type, val, ctx))
           items = _iter_pairs(val, desired_type) # Attempt to use the value as an iterable of key-value pairs.
 
         def transtruct_items() -> Iterator[tuple[Any,Any]]:
@@ -408,7 +416,8 @@ class Transtructor:
               raise
             yield tk, tv
 
-        try: return origin(transtruct_items())
+        try: return origin(dict(transtruct_items()) if is_counter else transtruct_items())
+        #^ Counter counts the elements of a plain iterable, so it must receive the pairs as a mapping.
         except (ValueError, TypeError) as e:
           error = _TranstructorError('failed to transtruct items', desired_type, val)
           if not dbg_transtruct and isinstance(e, (_TranstructValueError, _TranstructTypeError)):
@@ -417,7 +426,7 @@ class Transtructor:
 
       return transtruct_dict
 
-    if issubclass(origin, (list, set, frozenset, Counter)):
+    if issubclass(origin, (list, set, frozenset)):
       assert len(type_args) == 1
       el_type = type_args[0]
       el_ttor = self.transtructor_for(el_type, blank_to_none=blank_to_none)
