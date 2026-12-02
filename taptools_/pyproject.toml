@@ -14,6 +14,7 @@ dependencies = [
   "packaging >= 25.0",
   "pillow >= 13.0.0",
   "pithy >= 0.0.14",
+  "pyyaml >= 6.0.3",
   "tolkien >= 0.0.3",
 ]
 keywords = []

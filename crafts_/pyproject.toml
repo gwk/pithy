@@ -12,7 +12,7 @@ description = "Crafts is a set of custom build tools."
 requires-python = ">=3.15"
 dependencies = [
   "pithy",
-  "PyYAML >= 6.0.3",
+  "pyyaml >= 6.0.3",
   "tolkien",
 ]
 keywords = [

@@ -9,7 +9,7 @@ constraint-dependencies = ["certifi >= 2026.10.19"]
 [tool.uv.exclude-newer-package]
 # Allow the fonttools 4.69.1 release before the cooldown expires.
 fonttools = "2026-11-26T00:00:00Z"
-# Allow the types-docutils and types-PyYAML 20261122 releases before the cooldown expires.
+# Allow the types-docutils and types-pyyaml 20261122 releases before the cooldown expires.
 types-docutils = "2026-11-23T00:00:00Z"
 types-pyyaml = "2026-11-23T00:00:00Z"
 # Allow the uvicorn 0.55 release before the cooldown expires.
@@ -41,7 +41,7 @@ dev = [
   "fonttools >= 4.69.1", # Imported by tools/ttf-to-woff2.py. Untyped; typechecked against typestubs/fontTools.
   "msgpack-types >= 0.8.0",
   "playwright >= 1.65.2", # Imported by pithy.web.screenshots; optional at runtime, required for typechecking.
-  "types-PyYAML >= 6.0.12.20261122",
+  "types-pyyaml >= 6.0.12.20261122",
   "types-docutils >= 0.23.0.20261122",
   "uvicorn >= 0.55", # Imported by pithy.logs.uvicorn and pithy.web; optional at runtime, required for typechecking.
   "watchfiles >= 1.3", # Imported by pithy.web.reload; optional at runtime, required for typechecking.
