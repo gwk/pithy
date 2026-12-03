@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from http import HTTPStatus
 from inspect import (get_annotations, isasyncgenfunction, iscoroutinefunction, isfunction, isgeneratorfunction, Parameter,
   signature)
-from typing import Any, ClassVar, Concatenate, get_args, get_origin, Literal, TypeForm, Union
+from typing import Any, cast, ClassVar, Concatenate, get_args, get_origin, Literal, TypeForm, Union
 
 from ..default import Default
 from ..transtruct import _limited_repr, dbg_transtruct, PrefigureFn, SelectorFn, TranstructFn, Transtructor, TranstructorError
@@ -44,9 +44,18 @@ class _FieldInfo:
   field_type:TypeForm[Any] # The declared field type form, normalized; drives conversion and validates converted values.
   is_optional:bool
   is_list:bool
-  # Whole-field converters; None until lazily resolved against the transtructor. A custom converter fills both.
+  converter:_Converter|None # The custom converter from the `converters` class variable, if any.
+  # Whole-field conversion functions; None until lazily resolved against the transtructor.
   convert_str:Callable[[object],object]|None # For string sources (path, query, form data): transtructs with `blank_to_none=True`.
   convert_typed:Callable[[object],object]|None # For typed sources (JSON): transtructs with `blank_to_none=False`.
+
+
+@dataclass(slots=True, frozen=True)
+class _Converter:
+  'A custom field converter and the statically declared type of its parameter.'
+  fn:Callable[[Any],object]
+  input_type:TypeForm[Any] # The normalized parameter annotation; raw values are transtructed to it before the call.
+  per_element:bool # True for a list field whose converter takes a single element rather than the whole list.
 
 
 @dataclass(slots=True, frozen=True)
@@ -132,7 +141,7 @@ class Endpoint(RoutableHandler):
   This includes `str|None`; declare plain `str` to receive empty strings.
   The rule applies to nested types as well, e.g. the elements of `list[int|None]`.
   JSON bodies can represent null, so the empty string is not converted; a JSON `""` for `datetime|None` is rejected.
-  Custom converters receive the raw value unaltered from either kind of source.
+  For a field with a custom converter, these rules apply to the input type of the converter rather than the field type.
 
   ## Unions
 
@@ -144,19 +153,30 @@ class Endpoint(RoutableHandler):
   ## Converters
 
   For each field, value conversion of raw request data is handled by either a per-class Transtructor or a per-field converter.
-  The converter receives the whole field input and converts it to the full declared field type.
-  For a multi-value field filled from path, query or form data, a single value is first wrapped into a one-element list,
-  and the form/query NUL marker becomes the empty list, so the converter receives a list.
-  A JSON value is passed as submitted; for a list field, a JSON value other than an array or null is rejected first.
 
   To customize conversion for a specific field, define a `converters` dict in the endpoint class body as a class variable
-  mapping field names to converter callables of the form `(raw) -> value`:
+  mapping field names to converter functions of the form `(raw:I) -> value`:
+    def parse_my_type(raw:str) -> MyType: ...
     class MyEndpoint(Endpoint):
       class Get:
         my_field:MyType
       def get(self, request:Request, fields:Get) -> Response: ...
-      converters = dict(my_field=lambda raw: MyType.from_string(raw))
+      converters = dict(my_field=parse_my_type)
   A converter applies to the field of that name in every fields class that declares it; those fields must share one type.
+
+  The converter must take a single parameter, whose annotation is its input type `I`.
+  The annotation is read from the signature without calling the converter, so lambdas, which cannot be annotated, are rejected.
+  Each raw value is transtructed to `I` by the rules for a declared field of that type,
+  and the result is passed to the converter.
+  Thus `raw:str` rejects a JSON number and receives an empty form value as `''`.
+  The blank value rules apply to the input type, not the field type: `raw:str|None` receives an empty form value as None.
+  Declare `raw:Any` to receive the raw value unaltered.
+
+  For a list field, the framework normalizes the list as for any other list field (see above).
+  If `I` is a list type, the converter receives the whole list; otherwise it is called for each element.
+  A JSON null for an optional list field becomes None without calling an element converter.
+  The converter of the body field always receives the whole body.
+
   To share converters across endpoints, compose module-level dicts in the class body,
   e.g. `converters = common_converters | dict(...)`.
 
@@ -239,9 +259,9 @@ class Endpoint(RoutableHandler):
 
   max_body_bytes:ClassVar[int] = 0 # Must be overridden by subclasses that expect body parameters; requires a body method handler.
 
-  # Top-level customization: per-field-name converters, collected from the class body only. Signature: (raw) -> value.
+  # Top-level customization: per-field-name converters, collected from the class body only. Signature: (raw:I) -> value.
   # A field-specific override may wrap its own Transtructor if the shared default is insufficient.
-  converters:ClassVar[dict[str,Callable[[object],object]]] = {}
+  converters:ClassVar[dict[str,Callable[[Any],object]]] = {}
 
   body_field:ClassVar[str] = '' # If specified, the whole parsed request body fills the single field of this name.
 
@@ -281,7 +301,7 @@ class Endpoint(RoutableHandler):
         'declare request fields in an inner fields class named for the HTTP method, e.g. Get or Post.')
 
     # Converters are collected from their class bodies only; bases and mixins do not contribute.
-    converters:dict[str,Callable[[object],object]] = cls.__dict__.get('converters', {})
+    converters:dict[str,Callable[[Any],object]] = cls.__dict__.get('converters', {})
 
     specs:dict[str,_MethodSpec] = {}
     for method, handler_name in handler_methods.items():
@@ -303,11 +323,14 @@ class Endpoint(RoutableHandler):
           remaining = _remaining_value_info(f'{cls.__qualname__}.{class_name}.{name}', name, hint)
           continue
         field_type, is_optional, is_list = _unwrap_field_type(hint)
-        # Per-field converters bind now; transtructor-backed converters resolve lazily on the first request,
+        # Converter signatures are analyzed now; all conversion functions resolve lazily when the class is first used,
         # so that prefigure/selector customizations registered after the class body are honored.
-        convert = converters.get(name)
+        converter:_Converter|None = None
+        if (fn := converters.get(name)) is not None:
+          converter = _analyze_converter(f'{cls.__qualname__}: converter {name!r}', fn,
+            is_list=is_list and name != cls.body_field)
         fields[name] = _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, is_list=is_list,
-          convert_str=convert, convert_typed=convert)
+          converter=converter, convert_str=None, convert_typed=None)
       specs[method] = _MethodSpec(method=method, handler_name=handler_name, fields_class=fields_class, fields=fields,
         remaining=remaining)
 
@@ -421,15 +444,19 @@ class Endpoint(RoutableHandler):
     transtructor = cls.__dict__.get('_transtructor') or _shared_endpoint_transtructor
 
     def resolve(spec:_MethodSpec, field:_FieldInfo) -> _FieldInfo:
-      if field.convert_str is not None: return field
-      # Security boundary: transtruct is only ever invoked on the declared field type, never on the Endpoint/handler type.
-      # Do not "simplify" this into transtructing the whole endpoint.
+      # Security boundary: transtruct is only ever invoked on the declared field type or converter input type,
+      # never on the Endpoint/handler type. Do not "simplify" this into transtructing the whole endpoint.
+      target = field.converter.input_type if field.converter else field.field_type
       try:
-        str_fn = transtructor.transtructor_for(field.field_type, blank_to_none=True)
-        typed_fn = transtructor.transtructor_for(field.field_type)
+        str_fn = transtructor.transtructor_for(target, blank_to_none=True)
+        typed_fn = transtructor.transtructor_for(target)
       except (TypeError, TranstructorError) as e:
+        desc = f'converter input type {target!r}' if field.converter else f'field type {target!r}'
         raise TypeError(f'{cls.__qualname__}.{spec.fields_class.__name__}.{field.name}: '
-          f'no converter is available for field type {field.field_type!r}.') from e
+          f'no converter is available for {desc}.') from e
+      if field.converter:
+        return replace(field, convert_str=_custom_converter(field.converter, str_fn),
+          convert_typed=_custom_converter(field.converter, typed_fn))
       return replace(field, convert_str=_transtruct_converter(str_fn), convert_typed=_transtruct_converter(typed_fn))
 
     specs:dict[str,_MethodSpec] = {}
@@ -662,6 +689,39 @@ def _transtruct_converter(tf:TranstructFn[Any]) -> Callable[[object],object]:
   return lambda raw: tf(raw, None)
 
 
+def _analyze_converter(desc:str, fn:Callable[[Any],object], *, is_list:bool) -> _Converter:
+  '''
+  Inspect the signature of a custom converter statically and return its analysis.
+  The converter must take exactly one parameter, positional and annotated with a supported field type form.
+  `is_list` is True for a list field that is not the body field; its converter is applied per element
+  unless its input type is itself a list.
+  '''
+  if iscoroutinefunction(fn) or isasyncgenfunction(fn) or isgeneratorfunction(fn):
+    raise TypeError(f'{desc}: must be a synchronous function, not a coroutine or generator function.')
+  try: sig = signature(fn, annotation_format=Format.VALUE)
+  except (TypeError, ValueError, NameError) as e:
+    raise TypeError(f'{desc}: signature could not be inspected: {e}') from e
+  params = tuple(sig.parameters.values())
+  if len(params) != 1 or params[0].kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD):
+    raise TypeError(f'{desc}: must take exactly one positional parameter.')
+  annotation = params[0].annotation
+  if annotation is Parameter.empty:
+    raise TypeError(f'{desc}: parameter {params[0].name!r} must be annotated with the input type; '
+      'define the converter with `def`, since a lambda cannot be annotated.')
+  try: input_type, _, input_is_list = _unwrap_field_type(annotation)
+  except TypeError as e: raise TypeError(f'{desc}: input type: {e}') from e
+  return _Converter(fn=fn, input_type=input_type, per_element=is_list and not input_is_list)
+
+
+def _custom_converter(converter:_Converter, tf:TranstructFn[Any]) -> Callable[[object],object]:
+  'Compose a custom converter with the transtruct function for its input type, into a field converter.'
+  fn = converter.fn
+  if converter.per_element:
+    # The raw value has already been normalized to a list, or is None from an explicit JSON null.
+    return lambda raw: None if raw is None else [fn(tf(el, None)) for el in cast(list[object], raw)]
+  return lambda raw: fn(tf(raw, None))
+
+
 def _unwrap_field_type(hint:TypeForm[Any]) -> tuple[TypeForm[Any],bool,bool]:
   '''
   Analyze an endpoint field type form hint into (field_type, is_optional, is_list).
@@ -698,7 +758,7 @@ def _remaining_value_info(desc:str, name:str, hint:TypeForm[Any]) -> _FieldInfo:
   try: field_type, is_optional, is_list = _unwrap_field_type(args[1])
   except TypeError as e: raise TypeError(f'{desc}: {e}') from e
   return _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, is_list=is_list,
-    convert_str=None, convert_typed=None)
+    converter=None, convert_str=None, convert_typed=None)
 
 
 def _check_field_type(hint:TypeForm[Any]) -> None:

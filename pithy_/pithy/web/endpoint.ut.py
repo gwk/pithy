@@ -203,8 +203,12 @@ class Color(Enum):
   blue = 'blue'
 
 
+def _parse_color(raw:str) -> Color:
+  return Color(raw)
+
+
 class CustomConverterEndpoint(Endpoint):
-  converters = {'color': lambda raw: Color(raw)}
+  converters = {'color': _parse_color}
   class Get:
     color:Color
 
@@ -216,10 +220,11 @@ utest(dict(color=Color.red), endpoint_fields, CustomConverterEndpoint, color='re
 utest_exc(ResponseError, CustomConverterEndpoint, _make_request(), dict(color='purple'))
 
 
-# A converter for a multi-value field receives the whole normalized list, so it can control the list shape.
+# A converter for a multi-value field whose input type is a list receives the whole normalized list,
+# so it can control the list shape.
 
-def _dedupe_tags(raw:Any) -> list[str]:
-  return sorted({str(el) for el in raw})
+def _dedupe_tags(raw:list[str]) -> list[str]:
+  return sorted(set(raw))
 
 
 class ListConverterEndpoint(Endpoint):
@@ -506,10 +511,14 @@ utest_exc(TypeError, _make_handle_expect_override_endpoint)
 
 # Shared converters are composed as plain dicts in the class body; there is no converter inheritance.
 
-color_converters:dict[str,Callable[[object],object]] = {'color': lambda raw: Color(raw)}
+def _upper(raw:str) -> str:
+  return raw.upper()
+
+
+color_converters:dict[str,Callable[[Any],object]] = {'color': _parse_color}
 
 class ComposedConverterEndpoint(Endpoint):
-  converters = color_converters | {'name': lambda raw: str(raw).upper()}
+  converters = color_converters | {'name': _upper}
   class Get:
     color:Color
     name:str
@@ -524,7 +533,7 @@ utest(dict(color=Color.green, name='TEST'), endpoint_fields, ComposedConverterEn
 
 def _make_undeclared_converter_endpoint() -> type[Endpoint]:
   class UndeclaredConverterEndpoint(Endpoint):
-    converters = {'colour': lambda raw: Color(raw)}
+    converters = {'colour': _parse_color}
     class Get:
       color:Color
     def get(self, request:Request, fields:Get) -> Response:
@@ -538,7 +547,7 @@ utest_exc(TypeError, _make_undeclared_converter_endpoint)
 
 class SharedConverterEndpoint(Endpoint):
   max_body_bytes = 1024
-  converters = {'color': lambda raw: Color(raw)}
+  converters = {'color': _parse_color}
   class Get:
     color:Color
   class Post:
@@ -551,7 +560,7 @@ class SharedConverterEndpoint(Endpoint):
 
 def _make_mistyped_shared_converter_endpoint() -> type[Endpoint]:
   class MistypedSharedConverterEndpoint(Endpoint):
-    converters = {'color': lambda raw: Color(raw)}
+    converters = {'color': _parse_color}
     class Get:
       color:Color
     class Post:
@@ -563,6 +572,118 @@ def _make_mistyped_shared_converter_endpoint() -> type[Endpoint]:
   return MistypedSharedConverterEndpoint
 
 utest_exc(TypeError, _make_mistyped_shared_converter_endpoint)
+
+
+# Typed converter input: raw values are transtructed to the annotated parameter type before the converter is called.
+
+def _double(raw:int) -> int:
+  return raw * 2
+
+
+def _parse_opt_color(raw:str|None) -> Color|None:
+  return None if raw is None else Color(raw)
+
+
+class _ColorParser:
+  @classmethod
+  def parse(cls, raw:str) -> Color:
+    return Color(raw)
+
+
+class TypedConverterEndpoint(Endpoint):
+  max_body_bytes = 1024
+  converters = {'color': _ColorParser.parse, 'count': _double, 'opt': _parse_opt_color, 'strict_opt': _parse_color,
+    'colors': _parse_color, 'opt_colors': _parse_color}
+  class Post:
+    color:Color|None
+    count:int|None
+    opt:Color|None
+    strict_opt:Color|None
+    colors:list[Color]|None
+    opt_colors:list[Color]|None
+  def post(self, request:Request, fields:Post) -> Response:
+    return Response()
+
+
+def typed_converter_fields(body:str, media_type:str='application/x-www-form-urlencoded') -> dict[str,Any]:
+  'Construct and prepare a TypedConverterEndpoint from a body, returning the field values that are not None.'
+  req = _make_request(media_type=media_type, body=body.encode())
+  ep = TypedConverterEndpoint(req, path_params={})
+  ep.prepare_for_request(req)
+  return {k: v for k in ep._fields if (v := getattr(ep._fields_obj, k)) is not None}
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a converter receives its raw value transtructed to its annotated input type.'
+  utest(dict(color=Color.red, count=8), typed_converter_fields, 'color=red&count=4')
+  utest(dict(color=Color.red, count=8), typed_converter_fields, '{"color":"red","count":4}', 'application/json')
+  utest_exc(BadRequestError, typed_converter_fields, '{"color":3}', 'application/json') # A str input rejects a JSON number.
+  utest_exc(BadRequestError, typed_converter_fields, 'count=x') # Rejected by the input type before the converter is called.
+  utest_exc(BadRequestError, typed_converter_fields, 'color=red&color=blue') # The repeat rule precedes conversion.
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: blank values follow the converter input type, not the field type.'
+  utest({}, typed_converter_fields, 'opt=') # `str|None` input: the empty string becomes None.
+  utest(dict(opt=Color.blue), typed_converter_fields, 'opt=blue')
+  utest({}, typed_converter_fields, '{"opt":null}', 'application/json')
+  utest_exc(BadRequestError, typed_converter_fields, 'strict_opt=') # `str` input: the converter receives '' and rejects it.
+  utest_exc(BadRequestError, typed_converter_fields, '{"strict_opt":null}', 'application/json') # `str` input rejects null.
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a list field converter with a non-list input type is called for each element.'
+  utest(dict(colors=[Color.red, Color.blue]), typed_converter_fields, 'colors=red&colors=blue')
+  utest(dict(colors=[Color.green]), typed_converter_fields, 'colors=green')
+  utest(dict(colors=[]), typed_converter_fields, 'colors=%00')
+  utest(dict(colors=[Color.red]), typed_converter_fields, '{"colors":["red"]}', 'application/json')
+  utest({}, typed_converter_fields, '{"opt_colors":null}', 'application/json') # Null skips the element converter.
+  utest_exc(BadRequestError, typed_converter_fields, 'colors=red&colors=purple')
+  utest_exc(BadRequestError, typed_converter_fields, '{"colors":"red"}', 'application/json')
+
+
+def _define_converter_endpoint(converter:Any) -> type[Endpoint]:
+  'Define an endpoint with a converter for its single field; definition errors raise.'
+  class E(Endpoint):
+    converters = {'color': converter}
+    class Get:
+      color:Color
+    def get(self, request:Request, fields:Get) -> Response:
+      return Response()
+  return E
+
+
+def _two_params(raw:str, extra:str) -> Color:
+  return Color(raw)
+
+def _keyword_only(*, raw:str) -> Color:
+  return Color(raw)
+
+def _unannotated(raw): # type: ignore[no-untyped-def] # Intentionally malformed.
+  return Color(raw)
+
+async def _async_converter(raw:str) -> Color:
+  return Color(raw)
+
+def _callable_input(raw:Callable[[],str]) -> Color:
+  return Color(raw())
+
+
+# Converter definition errors.
+_ce = '_define_converter_endpoint.<locals>.E: '
+utest_exc(TypeError(_ce + "converter 'color': parameter 'raw' must be annotated with the input type; "
+  'define the converter with `def`, since a lambda cannot be annotated.'), _define_converter_endpoint, lambda raw: Color(raw))
+utest_exc(TypeError(_ce + "converter 'color': parameter 'raw' must be annotated with the input type; "
+  'define the converter with `def`, since a lambda cannot be annotated.'), _define_converter_endpoint, _unannotated)
+_one_param_msg = _ce + "converter 'color': must take exactly one positional parameter."
+utest_exc(TypeError(_one_param_msg), _define_converter_endpoint, _two_params)
+utest_exc(TypeError(_one_param_msg), _define_converter_endpoint, _keyword_only)
+utest_exc(TypeError(_ce + "converter 'color': must be a synchronous function, not a coroutine or generator function."),
+  _define_converter_endpoint, _async_converter)
+utest_exc(TypeError, _define_converter_endpoint, _callable_input)
 
 
 # No-field endpoint: the inner fields class is optional.
@@ -1444,10 +1565,14 @@ def _select_shape(static_type:TypeForm[Any], val:Any, ctx:Any) -> TypeForm[Any]:
     case _: return static_type
 
 
+def _transtruct_shape(raw:Any) -> Shape:
+  return shape_transtructor.transtruct(Shape, raw)
+
+
 class ShapeBodyEndpoint(Endpoint):
   max_body_bytes = 1024
   body_field = 'shape'
-  converters = {'shape': lambda raw: shape_transtructor.transtruct(Shape, raw)}
+  converters = {'shape': _transtruct_shape}
   class Post:
     shape:Shape
   def post(self, request:Request, fields:Post) -> Response:
