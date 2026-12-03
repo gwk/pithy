@@ -499,7 +499,7 @@ def parse_column_default(kind:str, text:str) -> bool|int|float|str|None:
     case _: raise ValueError(f'Invalid column default kind: {kind!r}')
 
 
-schema_transtructor = Transtructor(strict=False)
+schema_transtructor = Transtructor(strict=False, sensitive=False)
 
 
 @schema_transtructor.prefigure(Column)

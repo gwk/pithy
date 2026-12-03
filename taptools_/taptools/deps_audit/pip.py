@@ -122,7 +122,7 @@ def extract_extra_from_markers_list(l:MarkerList) -> str:
   return ''
 
 
-transtructor = Transtructor(strict=False)
+transtructor = Transtructor(strict=False, sensitive=False)
 
 @dataclass
 class PipMetadata:

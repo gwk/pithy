@@ -11,7 +11,7 @@ from pithy.transtruct import Transtructor
 
 _context_keywords_ = ['api', 'better stack', 'betterstack', 'charts', 'dashboard', 'dataclass', 'deserialization',
   'json serialization', 'labels', 'metrics', 'pagination', 'sources', 'telemetry']
-_transtructor = Transtructor(strict=False)
+_transtructor = Transtructor(strict=False, sensitive=True) # API responses can include source tokens.
 _response = {'response': True} # Field metadata marking response-only fields that as_json omits.
 
 

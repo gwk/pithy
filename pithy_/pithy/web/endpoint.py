@@ -825,12 +825,12 @@ def _check_field_type(hint:TypeForm[Any]) -> None:
 
 def _new_endpoint_transtructor() -> Transtructor:
   'Create a Transtructor with the built-in endpoint guards installed.'
-  transtructor = Transtructor(strict=False)
+  transtructor = Transtructor(strict=False, sensitive=True) # Request data can carry credentials and personal data.
 
   @transtructor.prefigure(UploadedFile) # Prevent silent construction from a JSON dict with matching keys.
   def _prefigure_uploaded_file(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
     if isinstance(val, UploadedFile): return val
-    raise ValueError(f'Expected a file upload, got {type(val).__name__!r}.')
+    raise TranstructorInputError('expected a file upload', cls, val)
 
   return transtructor
 

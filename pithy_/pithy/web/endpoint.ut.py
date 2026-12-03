@@ -1681,7 +1681,7 @@ class Rect(Shape):
   h:int
 
 
-shape_transtructor = Transtructor(strict=False)
+shape_transtructor = Transtructor(strict=False, sensitive=True)
 
 @shape_transtructor.selector(Shape)
 def _select_shape(static_type:TypeForm[Any], val:Any, ctx:Any) -> TypeForm[Any]:

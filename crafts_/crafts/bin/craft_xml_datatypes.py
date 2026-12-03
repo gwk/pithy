@@ -92,7 +92,7 @@ class Hint:
 Hints = dict[str,Hint]
 
 
-hintTranstructor = Transtructor(strict=False)
+hintTranstructor = Transtructor(strict=False, sensitive=False)
 
 @hintTranstructor.prefigure(ChildAttrInfo)
 def prefigure_ChildAttrInfo(class_:TypeForm[Any], val:dict, ctx:Ctx) -> dict:

@@ -14,7 +14,7 @@ from pithy.transtruct import (bool_for_val, EntryKey, EntryVal, Transtructor, Tr
 from utest import utest, utest_exc, utest_val
 
 
-ttor = Transtructor(strict=False)
+ttor = Transtructor(strict=False, sensitive=True)
 
 # Primitive types.
 
@@ -212,7 +212,7 @@ class DCUnsupported:
   a:defaultdict[str,int|str]
 
 def _build_failure_notes(desired:Any, val:Any) -> list[str]:
-  try: Transtructor(strict=False).transtruct(desired, val)
+  try: Transtructor(strict=False, sensitive=True).transtruct(desired, val)
   except (TypeError, TranstructorSchemaError) as e: return list(getattr(e, '__notes__', ()))
   return ['<no exception>']
 
@@ -246,7 +246,7 @@ utest_exc(TranstructorInputError, ttor.transtruct, NTU1, 'ab')
 
 # A prefigure registered for a generic collection type reshapes its input; the exact generic alias is the key.
 # This is the explicit way to convert atom input.
-prefigure_split_ttor = Transtructor(strict=False)
+prefigure_split_ttor = Transtructor(strict=False, sensitive=True)
 
 @prefigure_split_ttor.prefigure(list[str])
 def _prefigure_split(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
@@ -275,7 +275,7 @@ utest_exc(TranstructorInputError, ttor.transtruct, tuple[int|None,str], [None, '
 
 
 # A prefigure can be registered for a union form.
-prefigure_union_ttor = Transtructor(strict=False)
+prefigure_union_ttor = Transtructor(strict=False, sensitive=True)
 
 @prefigure_union_ttor.prefigure(int|None)
 def _prefigure_na(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
@@ -292,7 +292,7 @@ for _primitive in (Any, bool, bytes, float, int, None, object, str, type):
 
 
 # A selector registered for a generic collection type is found; the exact generic alias is the key.
-alias_selector_ttor = Transtructor(strict=False)
+alias_selector_ttor = Transtructor(strict=False, sensitive=True)
 alias_selector_calls:list[Any] = []
 
 @alias_selector_ttor.selector(list[str])
@@ -382,7 +382,7 @@ for desired, val in ((str, [private_input]), (list[int], [private_input]), (tupl
   (dict[str,int], {private_input: private_input}), (dict[int,str], {private_input: private_input}),
   (DC1, {'a': private_input, 'b': private_input}), (DC1, [private_input, private_input])):
   utest_val(False, private_input in _failure_text(desired, val), desc=f'private nested input absent for {desired}')
-utest_val(False, private_input in _failure_text(DC1, {private_input: 1}, Transtructor(strict=True)),
+utest_val(False, private_input in _failure_text(DC1, {private_input: 1}, Transtructor(strict=True, sensitive=True)),
   desc='unknown field name absent')
 
 
@@ -403,7 +403,7 @@ class UnprintableInput:
 utest_val(True, 'received type: UnprintableInput' in _failure_text(str, UnprintableInput()),
   desc='diagnostics do not call input repr')
 
-callback_ttor = Transtructor(strict=False)
+callback_ttor = Transtructor(strict=False, sensitive=True)
 
 
 @callback_ttor.prefigure(RejectInput)
@@ -414,7 +414,7 @@ def _reject_prefigure(desired:Any, val:Any, ctx:Any) -> Any:
 utest_val(False, private_input in _failure_text(RejectInput, private_input, callback_ttor),
   desc='prefigure message suppressed')
 
-selector_ttor = Transtructor(strict=False)
+selector_ttor = Transtructor(strict=False, sensitive=True)
 
 
 @selector_ttor.selector(RejectInput)
@@ -426,18 +426,19 @@ utest_val(False, private_input in _failure_text(RejectInput, private_input, sele
   desc='selector message suppressed')
 
 
-# User callbacks may raise the public error class with arbitrary messages and causes.
-public_error_ttor = Transtructor(strict=False)
+# A prefigure or selector may raise the input error class to reject input with a reason of its own, which is shown.
+public_error_ttor = Transtructor(strict=False, sensitive=True)
 
 
 @public_error_ttor.prefigure(RejectInput)
 def _reject_public_error(desired:Any, val:Any, ctx:Any) -> Any:
-  try: raise ValueError(val)
-  except ValueError as e: raise TranstructorInputError(str(val), desired, val) from e
+  raise TranstructorInputError('rejected by the prefigure', desired, val)
 
 
-utest_val(False, private_input in _failure_text(RejectInput, private_input, public_error_ttor),
-  desc='public callback error and chain suppressed')
+utest_val(True, 'rejected by the prefigure' in _failure_text(list[RejectInput], [private_input], public_error_ttor),
+  desc='callback input error reason is shown')
+utest_val(True, 'element 0 of list' in _failure_text(list[RejectInput], [private_input], public_error_ttor),
+  desc='callback input error gains notes')
 utest_exc(TranstructorInputError, ttor.transtruct, dict[str,int], {'key': private_input})
 
 utest(0, ttor.transtruct, int|str|None, 0)
@@ -501,7 +502,7 @@ utest_exc(TranstructorInputError, ttor.transtruct, BareAnnotated, {'x': 1})
 
 # Strict mode: unrecognized keys in mapping input raise TranstructorInputError; lax mode ignores them.
 
-strict_ttor = Transtructor(strict=True)
+strict_ttor = Transtructor(strict=True, sensitive=True)
 
 utest(DC1(1, 'a'), ttor.transtruct, DC1, {'a': 1, 'b': 'a', 'extra': 0}) # Lax: extra key is ignored.
 utest_exc(TranstructorInputError, strict_ttor.transtruct, DC1, {'a': 1, 'b': 'a', 'extra': 0})
@@ -617,7 +618,7 @@ utest(None, ttor.transtruct, date|None, None)
 
 
 # A prefigure can override the default scalar format; it reshapes the raw input before the default parser runs.
-prefigure_date_ttor = Transtructor(strict=False)
+prefigure_date_ttor = Transtructor(strict=False, sensitive=True)
 
 @prefigure_date_ttor.prefigure(date)
 def _prefigure_us_date(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
@@ -696,7 +697,7 @@ class Rect:
   h:float
 
 
-shape_ttor = Transtructor(strict=False)
+shape_ttor = Transtructor(strict=False, sensitive=True)
 
 @shape_ttor.selector(Circle|Rect)
 def _select_shape(T:Any, val:Any, ctx:Any) -> Any:
@@ -717,7 +718,7 @@ utest(Rect(1.0, 2.0), shape_ttor.transtruct, Circle|Rect|str, {'w': 1, 'h': 2})
 utest_exc(TranstructorSchemaError, ttor.transtruct, Circle|Rect, {'radius': 1})
 
 # A selector that returns a non-member raises a schema error for each offending value, not an input error.
-bad_shape_ttor = Transtructor(strict=False)
+bad_shape_ttor = Transtructor(strict=False, sensitive=True)
 
 @bad_shape_ttor.selector(Circle|Rect)
 def _select_bad(T:Any, val:Any, ctx:Any) -> Any:
@@ -766,7 +767,7 @@ utest_exc(TranstructorInputError, ttor.transtruct, type[int], 'nonsense') # Not 
 # `blank_to_none=True` declares a string-only source: the empty string transtructs to None for any union with a None member,
 # unless another member accepts the empty string as it is.
 
-blank_ttor = Transtructor(strict=False, blank_to_none=True)
+blank_ttor = Transtructor(strict=False, sensitive=True, blank_to_none=True)
 blank_shape_ttor = shape_ttor.derive(blank_to_none=True) # A derived transtructor shares the selectors of its origin.
 
 utest(None, blank_ttor.transtruct, datetime|None, '')
@@ -841,7 +842,7 @@ class Meeting(Event):
   end:date|None
 
 
-blank_selector_ttor = Transtructor(strict=False, blank_to_none=True)
+blank_selector_ttor = Transtructor(strict=False, sensitive=True, blank_to_none=True)
 
 @blank_selector_ttor.selector(Event)
 def _select_event(T:Any, val:Any, ctx:Any) -> Any:
@@ -887,7 +888,7 @@ class PlainSub(Plain):
 _p3 = Point3(1, 2, 3)
 _lp = LabeledPair(1, 2)
 _ps = PlainSub()
-for _ttor in (Transtructor(strict=False), Transtructor(strict=True)):
+for _ttor in (Transtructor(strict=False, sensitive=True), Transtructor(strict=True, sensitive=True)):
   utest_val(True, _ttor.transtruct(Point2, _p3) is _p3, desc='dataclass subclass instance passes through')
   utest_val(True, _ttor.transtruct(Point2|None, _p3) is _p3, desc='optional dataclass subclass instance passes through')
   utest_val(True, _ttor.transtruct(list[Point2], [_p3])[0] is _p3, desc='dataclass subclass element passes through')
@@ -1008,12 +1009,12 @@ utest_val(None, _failure(RejectInput, private_input, callback_ttor).__cause__, d
 utest_val(True, _failure(RejectInput, private_input, callback_ttor).__suppress_context__, desc='callback exception is suppressed')
 utest(ValueError, lambda: type(_failure(RejectInput, private_input, callback_ttor).__context__))
 
-# An input error that a callback constructs is replaced like any other callback exception.
-utest(((), 'conversion raised TranstructorInputError', RejectInput, str, TranstructorInputError),
-  _failure_facts, RejectInput, private_input, public_error_ttor)
+# An input error that a callback raises propagates unchanged and gains path steps.
+utest(((0,), 'rejected by the prefigure', RejectInput, str, None), _failure_facts, list[RejectInput], [private_input],
+  public_error_ttor)
 
 # An input error from a nested transtruct call inside a callback passes through with its notes and path.
-nested_call_ttor = Transtructor(strict=False)
+nested_call_ttor = Transtructor(strict=False, sensitive=True)
 
 @dataclass
 class Wrapper:
@@ -1036,7 +1037,7 @@ class Animal:
 class Unbuildable(Animal):
   tags:defaultdict[str,int|str] # No default factory can be inferred.
 
-late_schema_ttor = Transtructor(strict=False)
+late_schema_ttor = Transtructor(strict=False, sensitive=True)
 
 @late_schema_ttor.selector(Animal)
 def _select_unbuildable(T:Any, val:Any, ctx:Any) -> Any:
@@ -1059,3 +1060,42 @@ utest((_select_bad, str, Circle|Rect), _selector_error_facts, list[Circle|Rect|N
 # `bool_for_val` is a standalone helper and raises ValueError.
 utest(True, bool_for_val, 'yes')
 utest_exc(ValueError, bool_for_val, 'maybe')
+
+
+# The `sensitive` option decides whether errors contain input data. It changes the detail of an error, not its class.
+# The transtructors above are all sensitive; `open_ttor` is not.
+
+open_ttor = Transtructor(strict=False, sensitive=False)
+sensitive_ttor = open_ttor.derive(sensitive=True)
+
+for _open_desired, _open_val in ((int, private_input), (list[int], [private_input]), (dict[str,int], {private_input: 1.5}),
+ (DC1, {'a': private_input, 'b': 'b'}), (RejectInput, private_input)):
+  utest_val(True, private_input in _failure_text(_open_desired, _open_val, open_ttor), desc=f'input shown for {_open_desired}')
+  utest_val(False, private_input in _failure_text(_open_desired, _open_val, sensitive_ttor),
+    desc=f'input withheld for {_open_desired}')
+  utest(TranstructorInputError, lambda: type(_failure(_open_desired, _open_val, open_ttor)))
+
+# A non-sensitive transtructor keeps the message of a replaced exception and chains it as the cause.
+utest(('constructor raised ValueError', 'negative: -1', ValueError), lambda: (
+  (e := _failure(Positive, {'x': -1}, open_ttor)).reason, e.cause_message, type(e.__cause__)))
+utest("constructor raised ValueError: negative: -1; expected: <class '__main__.Positive'>; received type: dict",
+  lambda: str(_failure(Positive, {'x': -1}, open_ttor)))
+utest(('constructor raised ValueError', None, None), lambda: (
+  (e := _failure(Positive, {'x': -1}, sensitive_ttor)).reason, e.cause_message, e.__cause__))
+
+# Secret fields are redacted in input summaries even when the transtructor is not sensitive.
+_open_secret_text = _failure_text(SecretContainer, {'secret': 'hidden-token', 'count': 'x'}, open_ttor)
+utest_val(False, 'hidden-token' in _open_secret_text, desc='secret field redacted by a non-sensitive transtructor')
+utest_val(True, '<redacted>' in _open_secret_text, desc='redaction marker shown')
+
+# A sensitive transtructor called from the callback of another one keeps its policy.
+# The outer transtructor summarizes only its own input and cannot reveal what the inner one withheld.
+outer_open_ttor = Transtructor(strict=False, sensitive=False)
+
+@outer_open_ttor.prefigure(Wrapper)
+def _prefigure_wrapper_sensitive(desired:Any, val:Any, ctx:Any) -> Any:
+  return {'inner': sensitive_ttor.transtruct(list[int], [private_input])} # The outer input does not contain this value.
+
+utest_val(False, private_input in _failure_text(Wrapper, {}, outer_open_ttor),
+  desc='inner sensitive failure is not revealed by an outer transtructor')
+utest(((0,), None, None), lambda: ((e := _failure(Wrapper, {}, outer_open_ttor)).path, e.cause_message, e.__cause__))

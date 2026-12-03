@@ -80,7 +80,7 @@ class XmlComment(XmlDatatype):
 
 
 
-xml_transtructor = Transtructor(strict=False)
+xml_transtructor = Transtructor(strict=False, sensitive=False)
 
 @xml_transtructor.selector(XmlDatatype)
 def xml_selector(class_:TypeForm[Any], val:dict, ctx:Ctx) -> TypeForm[Any]:

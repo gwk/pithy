@@ -61,15 +61,22 @@ class TranstructorInputError(Exception):
   The input cannot be converted to the desired type.
   This is the only exception class that conversion raises for unacceptable input, so it is the one that callers should catch.
 
-  The message and notes describe declared types, declared fields and positions. They contain no input data,
-  unless the debug flag is set, so they can be logged and shown.
   A failure deep in the input is raised once, where it occurs. Each enclosing level then adds a note and a path step
   to that same exception, so the notes read from the failure outward.
 
-  An exception raised by a callback (a constructor, prefigure or selector) is replaced by this class.
-  Its message may contain input data, so only its class is kept, as `cause_type` and by name in `reason`.
-  The original exception is suppressed with `from None`, or chained as the cause when the debug flag is set.
-  An instance of this class that a callback constructs and raises itself is treated like any other callback exception.
+  The transtructor decides how much the error reveals; see the `sensitive` option of Transtructor.
+  For a sensitive transtructor the message and notes describe declared types, declared fields and positions,
+  and contain no input data, so they can be logged and shown.
+  Otherwise the notes also summarize the input at each level.
+
+  An exception raised by a callback (a constructor, prefigure or selector) or a parser is replaced by this class.
+  Its class is kept as `cause_type` and named in `reason`.
+  For a sensitive transtructor its message may contain input data, so the original exception is suppressed with `from None`.
+  Otherwise its message is kept as `cause_message` and it is chained as the cause.
+
+  A prefigure or selector may raise this class itself to reject input with a reason of its own.
+  Such an error is not replaced: it propagates and gains notes like any other.
+  Its reason is shown by every transtructor, so it must not contain data that the source treats as sensitive.
   '''
 
   reason:str
@@ -82,18 +89,25 @@ class TranstructorInputError(Exception):
   'The class of the input at the point of failure.'
 
   cause_type:type[BaseException]|None
-  'The class of the callback or parser exception that this error replaced, or None if this module detected the failure.'
+  'The class of the callback or parser exception that this error replaced, or None if there was none.'
+
+  cause_message:str|None
+  'The message of the exception that this error replaced. None for a sensitive transtructor, and when there was none.'
 
   def __init__(self, reason:str, desired_type:TypeForm[Any], val:Any, *, cause_type:type[BaseException]|None=None) -> None:
     self.reason = reason
     self.desired_type = desired_type
     self.received_type = type(val)
     self.cause_type = cause_type
+    self.cause_message = None
     self._steps:list[PathStep] = [] # Innermost first, in the order that the enclosing levels add them.
-    self._is_controlled = False # Set only by `_input_error`; see `_boundary_error`.
-    message = f'{reason}; expected: {desired_type}; received type: {type(val).__qualname__}'
-    if dbg_transtruct: message += f'; input: {_limited_repr(val, desired_type)}'
-    super().__init__(message)
+    self._replaced:Exception|None = None # The replaced exception, held until the innermost `try_transtruct` settles it.
+    super().__init__(str(self))
+
+
+  def __str__(self) -> str:
+    cause = f': {self.cause_message}' if self.cause_message else ''
+    return f'{self.reason}{cause}; expected: {self.desired_type}; received type: {self.received_type.__qualname__}'
 
 
   @property
@@ -109,6 +123,21 @@ class TranstructorInputError(Exception):
     'Record that the failure lies within the part of `container_type` that `step` identifies, as a path step and a note.'
     self._steps.append(step)
     self.add_note(f'note: {desc} of {container_type}{detail}')
+
+
+  def _settle_replaced(self, shows_input:bool) -> None:
+    '''
+    Reveal or discard the exception that this error replaced, according to the policy of the transtructor that caught it.
+    This is called by the innermost `try_transtruct`, so that an enclosing transtructor with a different policy,
+    which is possible when a callback calls another transtructor, cannot reveal what a sensitive one withheld.
+    '''
+    replaced = self._replaced
+    if replaced is None: return
+    self._replaced = None
+    if not shows_input: return
+    self.cause_message = str(replaced)
+    self.__cause__ = replaced
+    self.args = (str(self),)
 
 
 
@@ -156,12 +185,17 @@ class Transtructor:
   A desired type that cannot be transtructed as declared raises TranstructorSchemaError.
   Do not catch it together with input errors, because it indicates a programming error.
 
-  By default, errors describe declared types, declared fields and entry indices without formatting input values or keys.
-  The messages and chains of exceptions raised by callbacks are suppressed. Set PITHY_DBG_TRANSTRUCT=1 before importing
-  this module to include input summaries and original exception chains for development. The flag changes the detail
-  of an error but never its class. It is read once at module load.
-  Summaries redact SecretStr and SecretBytes fields, but arbitrary exceptions can include data in their own messages.
+  The required `sensitive` option declares whether the source may carry data that must not appear in errors and logs.
+  It changes the detail of an error but never its class.
+  A sensitive transtructor describes declared types, declared fields and entry indices without formatting input values or keys,
+  and it suppresses the messages and chains of exceptions raised by callbacks.
+  Any other transtructor summarizes the input in the notes of an error and keeps those messages and chains.
+  Summaries redact SecretStr and SecretBytes fields in both cases. That alone does not protect a sensitive source,
+  because malformed input can place a secret under a field of another type, and exception messages can quote any value.
   Debuggers and traceback tools that capture locals can also expose input data.
+
+  Set PITHY_DBG_TRANSTRUCT=1 before importing this module to make every sensitive transtructor show the same detail
+  as the others, for development. The flag is read once at module load.
 
   A Transtructor instance is first (optionally) configured in order to customize the transformation.
   It is then invoked using `transtructor_for` or `transtruct`.
@@ -240,14 +274,16 @@ class Transtructor:
   substructure, and the transtructor is the only consumer of the tree.
   '''
 
-  def __init__(self, *, strict:bool, blank_to_none:bool=False) -> None:
+  def __init__(self, *, strict:bool, sensitive:bool, blank_to_none:bool=False) -> None:
     self.strict = strict
+    self.sensitive = sensitive
     self.blank_to_none = blank_to_none
+    self.shows_input = dbg_transtruct or not sensitive # Whether errors may contain input data; see the class docstring.
     self.selectors:dict[TypeForm[Any],SelectorFn] = {}
     self.prefigures:dict[TypeForm[Any],PrefigureFn] = {}
 
 
-  def derive(self, *, strict:bool|None=None, blank_to_none:bool|None=None) -> Transtructor:
+  def derive(self, *, strict:bool|None=None, sensitive:bool|None=None, blank_to_none:bool|None=None) -> Transtructor:
     '''
     Return a new transtructor that shares the selectors and prefigures of this one.
     Each option that is given replaces the option of this transtructor; the others are kept.
@@ -256,6 +292,7 @@ class Transtructor:
     applies to both. As for any transtructor, register everything before the first conversion.
     '''
     derived = Transtructor(strict=(self.strict if strict is None else strict),
+      sensitive=(self.sensitive if sensitive is None else sensitive),
       blank_to_none=(self.blank_to_none if blank_to_none is None else blank_to_none))
     derived.selectors = self.selectors
     derived.prefigures = self.prefigures
@@ -269,7 +306,7 @@ class Transtructor:
       # The hint is for swapped arguments. A valid type form can also fail here, because it or a nested type is unsupported.
       if not _is_type_form_like(desired_type):
         detail = 'transtruct argument 1 should be the desired type.'
-        if dbg_transtruct: detail += f' Received: {_limited_repr(desired_type, Any)}'
+        if self.shows_input: detail += f' Received: {_limited_repr(desired_type, Any)}'
         e.add_note(detail)
       raise
     if dbg: print(f'transtructor for type:{desired_type!r}: {transtructor!r}')
@@ -291,9 +328,9 @@ class Transtructor:
     if normalized_type is not desired_type: return self.transtructor_for(normalized_type)
 
     if self.selector_fn_for(desired_type):
-      return try_transtruct(self.transtructor_for_selector(desired_type), desired_type)
+      return try_transtruct(self.transtructor_for_selector(desired_type), desired_type, self.shows_input)
 
-    return try_transtruct(self.transtructor_post_selector_for(desired_type), desired_type)
+    return try_transtruct(self.transtructor_post_selector_for(desired_type), desired_type, self.shows_input)
 
 
   def transtructor_for_selector(self, static_type:TypeForm[Desired]) -> TranstructFn[Desired]:
@@ -435,6 +472,7 @@ class Transtructor:
     is_bare = class_.__init__ is object.__init__ and class_.__new__ is object.__new__
 
     strict = self.strict
+    shows_input = self.shows_input
 
     def transtruct_annotated_class(args:Any, ctx:Ctx) -> Desired:
       if prefigure_fn: args = prefigure_fn(class_, args, ctx)
@@ -452,8 +490,8 @@ class Transtructor:
           except KeyError:
             if strict:
               detail = f'unrecognized key at entry {idx}'
-              if dbg_transtruct: detail += f': {_limited_repr(name, Any)}'
-              raise _input_error(detail, class_, args) from None
+              if shows_input: detail += f': {_limited_repr(name, Any)}'
+              raise TranstructorInputError(detail, class_, args) from None
             continue
           try: typed_kwargs[name] = transtructor(val, ctx)
           except TranstructorInputError as e:
@@ -474,7 +512,7 @@ class Transtructor:
       for idx, (arg, pair) in enumerate(zip_longest(args_it, transtructors.items(), fillvalue=_exhausted)):
         if arg is _exhausted: break # Fewer arguments than fields; the constructor applies defaults or reports the omission.
         if pair is _exhausted:
-          raise _input_error(f'argument {idx} exceeds the {len(transtructors)} declared fields', class_, args)
+          raise TranstructorInputError(f'argument {idx} exceeds the {len(transtructors)} declared fields', class_, args)
         name, transtructor = pair
         try: typed_args.append(transtructor(arg, ctx))
         except TranstructorInputError as e:
@@ -528,6 +566,8 @@ class Transtructor:
       else:
         construct = origin
 
+      shows_input = self.shows_input
+
       def transtruct_dict(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
 
@@ -546,12 +586,12 @@ class Transtructor:
             try: tk = key_ctor(k, ctx)
             except TranstructorInputError as e:
               e._add_step(EntryKey(idx), f'key at entry {idx}', desired_type,
-                detail=(f': {_limited_repr(k, key_type)}' if dbg_transtruct else ''))
+                detail=(f': {_limited_repr(k, key_type)}' if shows_input else ''))
               raise
             try: tv = val_ctor(v, ctx)
             except TranstructorInputError as e:
               e._add_step(EntryVal(idx), f'value at entry {idx}', desired_type,
-                detail=(f'; key: {_limited_repr(k, key_type)}' if dbg_transtruct else ''))
+                detail=(f'; key: {_limited_repr(k, key_type)}' if shows_input else ''))
               raise
             yield tk, tv
 
@@ -586,7 +626,7 @@ class Transtructor:
         # Any; once parameterized generic classes are supported, substitution should resolve the TypeVar before we get here.
         # TODO: check union bounds, e.g. `type[int|str]`, by accepting a subclass of any member.
         if bound is not Any and isinstance(bound, type) and not issubclass(result, bound):
-          raise _input_error(f'expected a subclass of {bound.__qualname__}', desired_type, val)
+          raise TranstructorInputError(f'expected a subclass of {bound.__qualname__}', desired_type, val)
         return result
 
       return transtruct_type_arg
@@ -597,7 +637,7 @@ class Transtructor:
       def transtruct_callable(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
         if callable(val): return val
-        raise _input_error('expected a callable value', desired_type, val)
+        raise TranstructorInputError('expected a callable value', desired_type, val)
 
       return transtruct_callable
 
@@ -628,9 +668,9 @@ class Transtructor:
       typed_args:list[Any] = []
       for idx, (arg, transtructor) in enumerate(zip_longest(_iter_els(args, type_), transtructors, fillvalue=_exhausted)):
         if arg is _exhausted:
-          raise _input_error(f'received {idx} elements for {len(transtructors)} element types', type_, args)
+          raise TranstructorInputError(f'received {idx} elements for {len(transtructors)} element types', type_, args)
         if transtructor is _exhausted:
-          raise _input_error(f'element {idx} exceeds the {len(transtructors)} element types', type_, args)
+          raise TranstructorInputError(f'element {idx} exceeds the {len(transtructors)} element types', type_, args)
         try: typed_args.append(transtructor(arg, ctx))
         except TranstructorInputError as e:
           e._add_step(idx, f'element {idx}', type_)
@@ -675,7 +715,7 @@ class Transtructor:
       if blank_is_none and isinstance(val, str) and not val: return None
       if is_primitive_member(val): return val
       if non_primitive_transtructor is not None: return non_primitive_transtructor(val, ctx)
-      raise _input_error('value is not a member of the union', desired_type, val)
+      raise TranstructorInputError('value is not a member of the union', desired_type, val)
 
     return transtruct_union
 
@@ -726,7 +766,7 @@ class Transtructor:
         try: coerced = transtructor(val, ctx)
         except TranstructorInputError: continue
         if coerced == a and type(coerced) is type(a): return coerced
-      raise _input_error('value does not match any literal member', desired_type, val)
+      raise TranstructorInputError('value does not match any literal member', desired_type, val)
 
     return transtruct_literal
 
@@ -821,7 +861,7 @@ def _instantiate_bare(class_:type[Desired], annotations:dict[str,TypeForm[Any]],
     try: val = typed_kwargs[name]
     except KeyError:
       if not hasattr(class_, name):
-        raise _input_error(f'missing required key {name!r}', class_, typed_kwargs) from None
+        raise TranstructorInputError(f'missing required key {name!r}', class_, typed_kwargs) from None
       continue
     setattr(obj, name, val)
   return obj
@@ -917,12 +957,12 @@ def _iter_pairs(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
   '''
   for idx, pair in enumerate(val):
     if isinstance(pair, atom_types):
-      raise _input_error(f'expected a key-value pair at entry {idx}', desired_type, pair)
+      raise TranstructorInputError(f'expected a key-value pair at entry {idx}', desired_type, pair)
     yield pair
 
 
 def _els_input_error(desired_type:TypeForm[Any], val:Input) -> TranstructorInputError:
-  return _input_error('expected a collection of elements', desired_type, val)
+  return TranstructorInputError('expected a collection of elements', desired_type, val)
 
 
 def is_type_form_refinement(subtype:TypeForm[Any], T:TypeForm[Any]) -> bool:
@@ -939,21 +979,23 @@ def is_type_form_refinement(subtype:TypeForm[Any], T:TypeForm[Any]) -> bool:
   return isinstance(subtype, type) and isinstance(T, type) and issubclass(subtype, T)
 
 
-def try_transtruct[D](tf:TranstructFn[D], desired_type:TypeForm[Any]) -> TranstructFn[D]:
+def try_transtruct[D](tf:TranstructFn[D], desired_type:TypeForm[Any], shows_input:bool) -> TranstructFn[D]:
   '''
   Wrap a transtruct function so that it raises only TranstructorInputError and TranstructorSchemaError.
   Every transtructor returned by `transtructor_for` is wrapped, so the enclosing levels can rely on that.
   An input error passing through gains a note naming the desired type at this level.
+  `shows_input` is the policy of the owning transtructor: whether errors may contain input data.
   '''
   def _try_transtruct(v:Input, ctx:Ctx) -> D:
     try: return tf(v, ctx)
     except Exception as e:
-      error = _boundary_error(e, desired_type, v, 'conversion')
-      if error is e and isinstance(e, TranstructorInputError):
-        detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
-        if dbg_transtruct:
-          detail += f'; converter: {getattr(tf, "__name__", type(tf).__qualname__)}; input: {_limited_repr(v, desired_type)}'
-        e.add_note(detail)
+      error = _boundary_error(e, desired_type, v, 'conversion') # See the invariant in `_boundary_error`.
+      if isinstance(error, TranstructorInputError):
+        error._settle_replaced(shows_input)
+        if error is e:
+          detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
+          if shows_input: detail += f'; input: {_limited_repr(v, desired_type)}'
+          e.add_note(detail)
       raise error
   return _try_transtruct
 
@@ -968,28 +1010,16 @@ def _boundary_error(e:Exception, desired_type:TypeForm[Any], val:Input, action:s
   The exceptions are the clauses that catch only TranstructorInputError in order to add a path step and re-raise.
   This function keeps the three rules together:
   * A TranstructorSchemaError is returned unchanged. It reports a programming error and must not become an input error.
-  * A TranstructorInputError created by this module is returned unchanged. A failure is wrapped once, where it occurs;
+  * A TranstructorInputError is returned unchanged. A failure is wrapped once, where it occurs;
     wrapping it again would discard its notes and path.
-  * Any other exception is replaced by a TranstructorInputError that keeps only its class.
-    Its message may contain input data. The original is suppressed, or chained as the cause when the debug flag is set.
-    This includes a TranstructorInputError that a callback constructed, because its message is not known to be safe.
+  * Any other exception is replaced by a TranstructorInputError that names only its class.
+    Its message may contain input data, so the innermost `try_transtruct` decides whether to reveal it;
+    see `TranstructorInputError._settle_replaced`. Until then the original is suppressed, as by `from None`.
   '''
-  if isinstance(e, TranstructorSchemaError): return e
-  if isinstance(e, TranstructorInputError) and e._is_controlled: return e
-  error = _input_error(reason or f'{action} raised {type(e).__qualname__}', desired_type, val, cause_type=type(e))
-  error.__cause__ = e if dbg_transtruct else None
-  #^ Equivalent to `raise error from (e if dbg_transtruct else None)`; assigning `__cause__` also sets `__suppress_context__`.
-  return error
-
-
-def _input_error(reason:str, desired_type:TypeForm[Any], val:Input, *, cause_type:type[BaseException]|None=None
- ) -> TranstructorInputError:
-  '''
-  Create an input error whose reason was composed by this module and therefore contains no input data.
-  All input errors raised by this module are created here; `_boundary_error` passes only these through unchanged.
-  '''
-  error = TranstructorInputError(reason, desired_type, val, cause_type=cause_type)
-  error._is_controlled = True
+  if isinstance(e, (TranstructorSchemaError, TranstructorInputError)): return e
+  error = TranstructorInputError(reason or f'{action} raised {type(e).__qualname__}', desired_type, val, cause_type=type(e))
+  error._replaced = e
+  error.__cause__ = None # Equivalent to `raise error from None`; assigning `__cause__` also sets `__suppress_context__`.
   return error
 
 
@@ -1069,27 +1099,27 @@ def transtruct_bool(v:Input, ctx:Ctx) -> bool:
 def transtruct_bytes(v:Input, ctx:Ctx) -> bytes:
   if type(v) is bytes: return v
   _reject_standard_subclass(v, bytes)
-  raise _input_error(_unaccepted_type, bytes, v)
+  raise TranstructorInputError(_unaccepted_type, bytes, v)
 
 
 def transtruct_int(v:Input, ctx:Ctx) -> int:
   if type(v) is int: return v
   _reject_standard_subclass(v, int)
-  if type(v) is bool: raise _input_error(_unaccepted_type, int, v)
-  if type(v) is float and not v.is_integer(): raise _input_error('non-integral float', int, v)
+  if type(v) is bool: raise TranstructorInputError(_unaccepted_type, int, v)
+  if type(v) is float and not v.is_integer(): raise TranstructorInputError('non-integral float', int, v)
   return _parse_scalar(int, v, int)
 
 
 def transtruct_float(v:Input, ctx:Ctx) -> float:
   if type(v) is float: return v
   _reject_standard_subclass(v, float)
-  if type(v) is bool: raise _input_error(_unaccepted_type, float, v)
+  if type(v) is bool: raise TranstructorInputError(_unaccepted_type, float, v)
   return _parse_scalar(float, v, float)
 
 
 def transtruct_None(v:Input, ctx:Ctx) -> None:
   if v is None: return None
-  raise _input_error(_unaccepted_type, NoneType, v)
+  raise TranstructorInputError(_unaccepted_type, NoneType, v)
 
 
 def transtruct_object(v:Input, ctx:Ctx) -> object:
@@ -1099,7 +1129,7 @@ def transtruct_object(v:Input, ctx:Ctx) -> object:
 def transtruct_str(v:Input, ctx:Ctx) -> str:
   if type(v) is str: return v
   _reject_standard_subclass(v, str)
-  raise _input_error(_unaccepted_type, str, v)
+  raise TranstructorInputError(_unaccepted_type, str, v)
 
 
 def transtruct_date(v:Input, ctx:Ctx) -> date:
@@ -1107,21 +1137,21 @@ def transtruct_date(v:Input, ctx:Ctx) -> date:
   if type(v) is datetime: return v.date() # Truncate to a pure date.
   _reject_standard_subclass(v, date)
   if type(v) is str: return _parse_scalar(date.fromisoformat, v, date)
-  raise _input_error(_unaccepted_type, date, v)
+  raise TranstructorInputError(_unaccepted_type, date, v)
 
 
 def transtruct_datetime(v:Input, ctx:Ctx) -> datetime:
   if type(v) is datetime: return v
   _reject_standard_subclass(v, datetime)
   if type(v) is str: return _parse_scalar(datetime.fromisoformat, v, datetime)
-  raise _input_error(_unaccepted_type, datetime, v)
+  raise TranstructorInputError(_unaccepted_type, datetime, v)
 
 
 def transtruct_time(v:Input, ctx:Ctx) -> time:
   if type(v) is time: return v
   _reject_standard_subclass(v, time)
   if type(v) is str: return _parse_scalar(time.fromisoformat, v, time)
-  raise _input_error(_unaccepted_type, time, v)
+  raise TranstructorInputError(_unaccepted_type, time, v)
 
 
 _unaccepted_type = 'input type is not accepted'
@@ -1133,7 +1163,7 @@ def _reject_standard_subclass(v:Input, desired_type:type) -> None:
   Such a value carries behavior that the declared type does not promise, and converting it could call overridden methods.
   '''
   if type(v) not in standard_scalar_types and isinstance(v, standard_scalar_classes):
-    raise _input_error('input is an instance of a subclass of a standard scalar type', desired_type, v)
+    raise TranstructorInputError('input is an instance of a subclass of a standard scalar type', desired_type, v)
 
 
 def transtruct_type(v:Any, ctx:Ctx) -> type:
@@ -1141,7 +1171,7 @@ def transtruct_type(v:Any, ctx:Ctx) -> type:
   if type(v) is str:
     try: return named_types[v.lower()]
     except KeyError: pass
-  raise _input_error('expected a type or a known type name', type, v)
+  raise TranstructorInputError('expected a type or a known type name', type, v)
 
 
 def bool_for_val(val:Any) -> bool:

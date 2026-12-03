@@ -29,7 +29,7 @@ secret = 'hidden-token'
 blob = b'hidden-bytes'
 private = 'person@example.test'
 payload = dict(secret=secret, blob=blob, count=private)
-ttor = Transtructor(strict=True)
+ttor = Transtructor(strict=True, sensitive=True)
 
 for desired, val in ((Payload, payload), (Payload, [secret, blob, private]),
   (tuple[SecretStr,SecretBytes,int], [secret, blob, private]),
