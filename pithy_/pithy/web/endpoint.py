@@ -55,7 +55,8 @@ class _MethodSpec:
   method:str
   handler_name:str
   fields_class:type[Any]
-  fields:dict[str,_FieldInfo]
+  fields:dict[str,_FieldInfo] # The declared fields, excluding the remaining field.
+  remaining:_FieldInfo|None # The value type of the remaining field, named for that field; None if not declared.
 
 
 
@@ -111,8 +112,13 @@ class Endpoint(RoutableHandler):
   * `list[T]` marks it as multi-value, collecting every value submitted for its key (e.g. multi-select).
     A single NUL character submitted for the key in form data or query parameters is the empty list;
     pithy.js sends this for a set of valued checkboxes when none is checked, so that `list[T]` represents the checked subset.
-    NUL mixed with other values is rejected. Empty strings remain list elements. JSON uses an explicit empty array.
+    NUL mixed with other values is rejected. Empty strings remain list elements.
+    JSON values are converted as submitted: a list field requires a JSON array, and a scalar is rejected.
   * `list[T]|None` is an optional multi-value field (None if the key is not submitted at all).
+
+  Form data and query parameters express multiple values by repeating a key.
+  Only a multi-value field accepts a repeated key; every other field rejects it, including `Any`, `object`
+  and unions with a list member such as `str|list[str]`. The shape of a value thus never depends on how many were submitted.
 
   ## Blank Values
 
@@ -136,8 +142,9 @@ class Endpoint(RoutableHandler):
 
   For each field, value conversion of raw request data is handled by either a per-class Transtructor or a per-field converter.
   The converter receives the whole field input and converts it to the full declared field type.
-  For a multi-value field, a single submitted value is first wrapped into a one-element list,
-  and the form/query NUL marker becomes the empty list, so the converter receives a list (or None from an explicit JSON null).
+  For a multi-value field filled from path, query or form data, a single value is first wrapped into a one-element list,
+  and the form/query NUL marker becomes the empty list, so the converter receives a list.
+  A JSON value is passed as submitted; for a list field, a JSON value other than an array or null is rejected first.
 
   To customize conversion for a specific field, define a `converters` dict in the endpoint class body as a class variable
   mapping field names to converter callables of the form `(raw) -> value`:
@@ -183,6 +190,28 @@ class Endpoint(RoutableHandler):
   a path or query param sharing the body field's name raises a duplicate-param error.
   The body field must be declared in at least one fields class; it applies to every fields class that declares it.
 
+  ## Remaining Fields
+
+  Set `remaining_field` to the name of a field to collect every query and body param that no other field declares.
+  This supports endpoints with dynamic keys. The field must be declared as `dict[str,V]`, e.g.:
+    class SearchEndpoint(Endpoint):
+      remaining_field = 'filters'
+      class Get:
+        q:str
+        filters:dict[str,int]
+      def get(self, request:Request, fields:Get) -> Response: ...
+  Here `/search?q=x&year=2020&page=3` produces `filters == {'year':2020, 'page':3}`.
+
+  Each collected param is converted as though it were a declared field of type `V`, by its own name.
+  The rules for multi-value fields, blank values and JSON values therefore apply to each entry:
+  `dict[str,str]` rejects a repeated key, while `dict[str,list[str]]` collects every value submitted for each key.
+  The remaining field is always set; it is an empty dict when there are no other params, and it cannot be optional.
+  Its own name is not a parameter name: a param of that name is collected like any other.
+  Path params are never collected; a route param that no field declares raises BadRequestError.
+  Duplicates across sources are rejected as for declared fields.
+  The remaining field applies to every fields class that declares it; other fields classes reject undeclared params.
+  It cannot be the body field, and it cannot have a converter.
+
   # Lifecycle
 
   All Endpoint classes take the following constructor parameters:
@@ -192,7 +221,8 @@ class Endpoint(RoutableHandler):
   Request handling flow:
   * The server constructs the endpoint, which selects the handler and fields schema for the request method,
     creates its internal fields object and fills it from path and query params.
-    Duplicates across path and query, excess params not corresponding to fields, and conversion failures raise BadRequestError,
+    Duplicates across path and query, excess params not corresponding to fields (unless collected by the remaining field),
+    and conversion failures raise BadRequestError,
     as does a body on a method that does not accept one.
   * If the client sent `Expect: 100-continue`, the server calls `handle_expect_100_continue`,
     which dispatches to the `expect_100_continue` hook with the fields object; by default this returns CONTINUE.
@@ -200,7 +230,7 @@ class Endpoint(RoutableHandler):
     before the body is uploaded. Since the hook serves every handler, its `fields` parameter must be annotated as the union
     of the fields classes of all handlers defined, e.g. `fields:None|Post` when `get` declares no fields class.
   * The server calls `prepare_for_request`, which reads the body (if any), fills body fields, and performs final validation:
-    duplicate params across sources, excess body params, missing required fields.
+    duplicate params across sources, excess body params not collected by the remaining field, missing required fields.
   * The server calls `handle_request`, which dispatches to the subclass handler for the request method.
   '''
 
@@ -211,6 +241,8 @@ class Endpoint(RoutableHandler):
   converters:ClassVar[dict[str,Callable[[object],object]]] = {}
 
   body_field:ClassVar[str] = '' # If specified, the whole parsed request body fills the single field of this name.
+
+  remaining_field:ClassVar[str] = '' # If specified, the `dict[str,V]` field of this name collects all undeclared params.
 
   # Private per-subclass Transtructor, created lazily by the prefigure/selector classmethods.
   # Subclasses with no customizations leave this None and resolve against the shared default.
@@ -261,15 +293,20 @@ class Endpoint(RoutableHandler):
         raise TypeError(f'{cls.__qualname__}.{class_name} must be a class deriving directly from object.')
       _validate_handler(cls, handler_name=handler_name, handler=handler, fields_classes=frozenset({fields_class}))
       fields:dict[str,_FieldInfo] = {}
+      remaining:_FieldInfo|None = None
       for name, hint in get_annotations(fields_class).items():
         if hint is ClassVar or get_origin(hint) is ClassVar: continue
+        if name == cls.remaining_field:
+          remaining = _remaining_value_info(f'{cls.__qualname__}.{class_name}.{name}', name, hint)
+          continue
         field_type, is_optional, is_list = _unwrap_field_type(hint)
         # Per-field converters bind now; transtructor-backed converters resolve lazily on the first request,
         # so that prefigure/selector customizations registered after the class body are honored.
         convert = converters.get(name)
         fields[name] = _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, is_list=is_list,
           convert_str=convert, convert_typed=convert)
-      specs[method] = _MethodSpec(method=method, handler_name=handler_name, fields_class=fields_class, fields=fields)
+      specs[method] = _MethodSpec(method=method, handler_name=handler_name, fields_class=fields_class, fields=fields,
+        remaining=remaining)
 
     if not specs:
       raise TypeError(f'{cls.__qualname__}: define at least one handler method: {", ".join(handler_methods.values())}.')
@@ -280,6 +317,14 @@ class Endpoint(RoutableHandler):
         fields_classes=frozenset(spec.fields_class for spec in specs.values()))
 
     declared_names = {name for spec in specs.values() for name in spec.fields}
+    if cls.remaining_field:
+      if cls.remaining_field == cls.body_field:
+        raise TypeError(f'{cls.__qualname__}: remaining_field and body_field cannot name the same field.')
+      if not any(spec.remaining for spec in specs.values()):
+        raise TypeError(f'{cls.__qualname__}: remaining_field {cls.remaining_field!r} does not name a declared field.')
+      if cls.remaining_field in converters:
+        raise TypeError(f'{cls.__qualname__}: converter {cls.remaining_field!r} names the remaining field, '
+          'which cannot have a converter.')
     if cls.body_field and cls.body_field not in declared_names:
       raise TypeError(f'{cls.__qualname__}: body_field {cls.body_field!r} does not name a declared field.')
     for name in converters:
@@ -352,22 +397,23 @@ class Endpoint(RoutableHandler):
     '''
     if cls._converters_resolved: return
     transtructor = cls.__dict__.get('_transtructor') or _shared_endpoint_transtructor
+
+    def resolve(spec:_MethodSpec, field:_FieldInfo) -> _FieldInfo:
+      if field.convert_str is not None: return field
+      # Security boundary: transtruct is only ever invoked on the declared field type, never on the Endpoint/handler type.
+      # Do not "simplify" this into transtructing the whole endpoint.
+      try:
+        str_fn = transtructor.transtructor_for(field.field_type, blank_to_none=True)
+        typed_fn = transtructor.transtructor_for(field.field_type)
+      except (TypeError, TranstructorError) as e:
+        raise TypeError(f'{cls.__qualname__}.{spec.fields_class.__name__}.{field.name}: '
+          f'no converter is available for field type {field.field_type!r}.') from e
+      return replace(field, convert_str=_transtruct_converter(str_fn), convert_typed=_transtruct_converter(typed_fn))
+
     specs:dict[str,_MethodSpec] = {}
     for method, spec in cls._specs.items():
-      fields:dict[str,_FieldInfo] = {}
-      for name, field in spec.fields.items():
-        if field.convert_str is None:
-          # Security boundary: transtruct is only ever invoked on the declared field type, never on the Endpoint/handler type.
-          # Do not "simplify" this into transtructing the whole endpoint.
-          try:
-            str_fn = transtructor.transtructor_for(field.field_type, blank_to_none=True)
-            typed_fn = transtructor.transtructor_for(field.field_type)
-          except (TypeError, TranstructorError) as e:
-            raise TypeError(
-              f'{cls.__qualname__}.{spec.fields_class.__name__}.{name}: no converter is available for field type {field.field_type!r}.') from e
-          field = replace(field, convert_str=_transtruct_converter(str_fn), convert_typed=_transtruct_converter(typed_fn))
-        fields[name] = field
-      specs[method] = replace(spec, fields=fields)
+      specs[method] = replace(spec, fields={name: resolve(spec, field) for name, field in spec.fields.items()},
+        remaining=(spec.remaining and resolve(spec, spec.remaining)))
     cls._specs = specs
     cls._converters_resolved = True
 
@@ -389,6 +435,9 @@ class Endpoint(RoutableHandler):
     self._fields = spec.fields
     self._fields_obj = spec.fields_class()
     self._fill_param_sources = {}
+    if spec.remaining:
+      # Set the remaining dict before filling, so that the expect_100_continue hook sees the query params collected.
+      setattr(self._fields_obj, spec.remaining.name, {})
     for name, raw in path_params.items():
       self._fill_param(name=name, raw=raw, source='path', is_str_source=True, accept_empty_list_marker=False)
     for name, vals in request.query_multi.items():
@@ -461,36 +510,56 @@ class Endpoint(RoutableHandler):
 
   def _fill_param(self, name:str, raw:object, source:str, *, is_str_source:bool, accept_empty_list_marker:bool) -> None:
     '''
-    Convert and set a single field. `is_str_source` is True for path, query and form data, where every value is a string.
+    Convert and set a single field, or an entry of the remaining field for an undeclared query or body param.
+    `is_str_source` is True for path, query and form data, where every value is a string.
     Such sources transtruct with `blank_to_none=True`.
     `accept_empty_list_marker` is True for query and form data, where a lone NUL value denotes the empty list.
     '''
-    if prev := self._fill_param_sources.get(name):
-      raise BadRequestError(f'Duplicate parameter {name!r} in {prev} and {source}.')
     field = self._fields.get(name)
+    is_remaining = False
+    if field is None and source != 'path' and (remaining := self._spec.remaining):
+      field = remaining
+      is_remaining = True
     if field is None:
       detail = f'Unknown parameter in {source}.'
       if dbg_transtruct: detail += f' Name: {name!r}.'
       raise BadRequestError(detail)
+    # A remaining entry name is arbitrary client input, so like an unknown name it is only reported when debugging.
+    if not is_remaining: label = f'parameter {name!r}'
+    elif dbg_transtruct: label = f'parameter {name!r} collected by {field.name!r}'
+    else: label = f'parameter collected by {field.name!r}'
+    if prev := self._fill_param_sources.get(name):
+      raise BadRequestError(f'Duplicate {label} in {prev} and {source}.')
     self._fill_param_sources[name] = source
     convert = field.convert_str if is_str_source else field.convert_typed
     assert convert is not None # Resolved by _resolve_converters at construction.
-    if field.is_list and raw is not None:
-      # A single submitted value fills a multi-value field as a one-element list.
-      # This normalization must precede conversion: transtruct would iterate a bare str into its characters.
-      # None (an explicit JSON null) is preserved for the field type union to accept or reject.
-      raw = raw if isinstance(raw, list) else [raw]
-      if accept_empty_list_marker and '\x00' in raw:
-        if len(raw) != 1:
-          raise BadRequestError(f'Empty-list NUL marker mixed with other values for parameter {name!r}.')
-        raw = []
+    if field.is_list and not (source == 'body' and self.body_field):
+      # A whole body filling the body field is a single value, converted as submitted.
+      if is_str_source:
+        # A single string value fills a multi-value field as a one-element list.
+        raw = raw if isinstance(raw, list) else [raw]
+        if accept_empty_list_marker and '\x00' in raw:
+          if len(raw) != 1:
+            raise BadRequestError(f'Empty-list NUL marker mixed with other values for {label}.')
+          raw = []
+      elif raw is not None and not isinstance(raw, list):
+        # Typed (JSON) values are converted as submitted, so a list field requires a JSON array.
+        # Checking here also protects custom converters from scalars, e.g. a string they might iterate.
+        # None (an explicit JSON null) is left for the field type to accept or reject.
+        raise BadRequestError(f'Expected an array for {label}.')
+    elif is_str_source and isinstance(raw, list):
+      # String sources express multiplicity by repeating a key, which the parsers deliver as a list of strings.
+      # Only a multi-value field accepts that, so that the shape of a value never depends on how many were submitted.
+      raise BadRequestError(f'Multiple values for {label}.')
     try: converted_value = convert(raw)
     except (ValueError, TypeError, TranstructorError) as e:
-      detail = f'Invalid value for parameter {name!r}.'
+      detail = f'Invalid value for {label}.'
       if dbg_transtruct: detail += f' Input: {_limited_repr(raw, field.field_type)}.'
       raise BadRequestError(detail) from (e if dbg_transtruct else None)
     # Validate outside of the try clause above, so that a converter returning a mistyped value raises TypeError (500).
-    setattr(self._fields_obj, name, req_type(converted_value, field.field_type))
+    value = req_type(converted_value, field.field_type)
+    if is_remaining: getattr(self._fields_obj, field.name)[name] = value
+    else: setattr(self._fields_obj, name, value)
 
 
 def get_endpoint(fn:GetHandler) -> type[Endpoint]:
@@ -503,7 +572,13 @@ def get_endpoint(fn:GetHandler) -> type[Endpoint]:
     router = Router({'/item': item})
 
   The first parameter must be `request:Request`; remaining parameters declare path and query fields.
-  Fields may be positional-or-keyword or keyword-only and must be annotated, with no defaults or variadic parameters.
+  Fields may be positional-or-keyword or keyword-only and must be annotated, with no defaults or `*args`.
+
+  A `**kwargs:V` parameter collects every query param that no other parameter declares, as the remaining field
+  of type `dict[str,V]` (see `Endpoint.remaining_field`). For example:
+    def search(request:Request, /, q:str, **filters:int) -> Response: ...
+  Here `/search?q=x&year=2020` calls `search(request, q='x', year=2020)`.
+  Such a function must declare `request` as positional-only, so that a `request` query param can be collected.
   Conversion and validation follow Endpoint.Get rules, including optional fields, repeated values and blank values.
   Missing optional fields receive None. GET and HEAD accept no body; other HTTP methods are rejected.
   The return annotation must be Response or a subclass. Only synchronous functions are supported.
@@ -516,9 +591,15 @@ def get_endpoint(fn:GetHandler) -> type[Endpoint]:
   _check_sync_function(fn)
   qualname = fn.__qualname__
   params = tuple(signature(fn, annotation_format=Format.STRING).parameters.values())
-  if (not params or params[0].name != 'request' or params[0].kind is not Parameter.POSITIONAL_OR_KEYWORD
-    or any(p.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY) for p in params[1:])):
+  remaining_field = params[-1].name if params and params[-1].kind is Parameter.VAR_KEYWORD else ''
+  field_params = params[1:-1] if remaining_field else params[1:]
+  if (not params or params[0].name != 'request'
+    or params[0].kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    or any(p.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY) for p in field_params)):
     raise TypeError(f'{qualname} must have signature `(request, ...)` with named field parameters.')
+  if remaining_field and params[0].kind is not Parameter.POSITIONAL_ONLY:
+    raise TypeError(
+      f'{qualname} takes **{remaining_field}, so it must declare `request` as positional-only: `(request, /, ...)`.')
   if any(p.default is not Parameter.empty for p in params):
     raise TypeError(f'{qualname} parameters must not have defaults; use optional field types for missing values.')
   annotations = _handler_annotations(qualname, fn)
@@ -529,12 +610,16 @@ def get_endpoint(fn:GetHandler) -> type[Endpoint]:
     hint = annotations[param.name]
     if hint is ClassVar or get_origin(hint) is ClassVar:
       raise TypeError(f'{qualname}.{param.name}: function fields cannot be ClassVar.')
-    hints[param.name] = hint
+    hints[param.name] = dict[str,hint] if param.name == remaining_field else hint # type: ignore[valid-type]
   fields_class = type('Get', (), {
     '__module__': fn.__module__, '__qualname__': f'{qualname}.Get', '__annotations__': hints})
+  field_names = tuple(p.name for p in field_params)
 
   def get(self:Endpoint, request:Request, fields:Any) -> Response:
-    return fn(request, **{name: getattr(fields, name) for name in hints})
+    kwargs = {name: getattr(fields, name) for name in field_names}
+    # Remaining keys never collide with field names, because declared names fill their own fields.
+    if remaining_field: kwargs.update(getattr(fields, remaining_field))
+    return fn(request, **kwargs)
 
   if (required := declared_access(fn)) is not None:
     declare_access(get, required)
@@ -542,7 +627,8 @@ def get_endpoint(fn:GetHandler) -> type[Endpoint]:
   # The generated method satisfies Endpoint's exact fields-class annotation contract.
   get.__annotations__['fields'] = fields_class
   return type(fn.__name__, (Endpoint,), {
-    '__module__': fn.__module__, '__qualname__': qualname, '__doc__': fn.__doc__, 'Get': fields_class, 'get': get})
+    '__module__': fn.__module__, '__qualname__': qualname, '__doc__': fn.__doc__, 'Get': fields_class, 'get': get,
+    'remaining_field': remaining_field})
 
 
 def _transtruct_converter(tf:TranstructFn[Any]) -> Callable[[object],object]:
@@ -572,6 +658,21 @@ def _unwrap_field_type(hint:TypeForm[Any]) -> tuple[TypeForm[Any],bool,bool]:
     hint = normalize_type_form(args[0])
   _check_field_type(hint)
   return (field_type, is_optional, is_list)
+
+
+def _remaining_value_info(desc:str, name:str, hint:TypeForm[Any]) -> _FieldInfo:
+  '''
+  Analyze the `dict[str,V]` type form hint of a remaining field into the field info for its value type `V`.
+  The info carries the name of the remaining field; each collected entry is converted against it like a declared field.
+  '''
+  dict_type = normalize_type_form(hint)
+  args = get_args(dict_type)
+  if get_origin(dict_type) is not dict or len(args) != 2 or args[0] is not str:
+    raise TypeError(f'{desc}: the remaining field must be declared as `dict[str,V]`; received {hint!r}.')
+  try: field_type, is_optional, is_list = _unwrap_field_type(args[1])
+  except TypeError as e: raise TypeError(f'{desc}: {e}') from e
+  return _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, is_list=is_list,
+    convert_str=None, convert_typed=None)
 
 
 def _check_field_type(hint:TypeForm[Any]) -> None:

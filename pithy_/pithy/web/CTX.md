@@ -47,6 +47,7 @@ router = Router({'/users/{uid:int}': user})
 
 The router adapts the function with `pithy.web.endpoint.get_endpoint`, which generates an `Endpoint` subclass accepting GET and HEAD.
 Parameters after `request` are path and query fields following the `Endpoint.Get` rules; defaults are rejected, so optional fields use `T|None`.
+A `**kwargs:V` parameter collects undeclared query params, like `Endpoint.remaining_field`; `request` must then be positional-only.
 
 Goals:
 * identify developer errors rather than ignore them;

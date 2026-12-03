@@ -727,12 +727,12 @@ def _() -> None:
 
 @utest_run
 def _() -> None:
-  'Endpoint: a single JSON scalar fills a list field as a one-element list.'
-  req = _make_request(media_type='application/json', body=b'{"tags":"a","counts":1}')
-  ep = ListEndpoint(req, path_params={})
-  ep.prepare_for_request(req)
-  utest_val(['a'], fields_of(ep).tags)
-  utest_val([1], fields_of(ep).counts)
+  'Endpoint: a JSON scalar or null for a list field raises BadRequestError; JSON lists must be arrays.'
+  for body in (b'{"tags":"a","counts":[1]}', b'{"tags":["a"],"counts":1}', b'{"tags":null,"counts":[1]}',
+   b'{"tags":{"0":"a"},"counts":[1]}'):
+    req = _make_request(media_type='application/json', body=body)
+    ep = ListEndpoint(req, path_params={})
+    utest_exc(ResponseError, ep.prepare_for_request, req)
 
 
 @utest_run
@@ -872,6 +872,43 @@ def _() -> None:
   utest_exc(ResponseError, IntEndpoint, _make_request(query=dict(id=['1', '2'])), {})
 
 
+class LooseEndpoint(Endpoint):
+  max_body_bytes = 1024
+  class Post:
+    any_val:Any|None
+    obj_val:object|None
+    union_val:str|list[str]|None
+  def post(self, request:Request, fields:Post) -> Response:
+    return Response()
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a repeated key is rejected for every non-list field, including Any, object and unions with a list member.'
+  for name in ('any_val', 'obj_val', 'union_val'):
+    utest_exc(ResponseError, endpoint_body_fields, LooseEndpoint, f'{name}=a&{name}=b')
+    utest_exc(ResponseError, LooseEndpoint, _make_request(query={name: ['a', 'b']}), {})
+  utest(dict(any_val='a', obj_val='b', union_val='c'), endpoint_body_fields, LooseEndpoint, 'any_val=a&obj_val=b&union_val=c')
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a repeated multipart key is rejected for a non-list field.'
+  part = b'Content-Disposition: form-data; name="any_val"\r\n\r\na'
+  req = _multipart_request('boundary', part, part)
+  ep = LooseEndpoint(req, path_params={})
+  utest_exc(ResponseError, ep.prepare_for_request, req)
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a JSON array is a single value for an Any field.'
+  req = _make_request(media_type='application/json', body=b'{"any_val":["a","b"]}')
+  ep = LooseEndpoint(req, path_params={})
+  ep.prepare_for_request(req)
+  utest_val(['a', 'b'], fields_of(ep).any_val)
+
+
 @utest_run
 def _() -> None:
   'Endpoint: list[str]|None field with values present.'
@@ -942,8 +979,8 @@ def _() -> None:
   'Endpoint: JSON and path values do not interpret NUL as an empty-list marker.'
   for body, expected in (
     (b'{"tags":[]}', []),
-    (b'{"tags":""}', ['']),
-    (b'{"tags":"\\u0000"}', ['\x00']),
+    (b'{"tags":[""]}', ['']),
+    (b'{"tags":["\\u0000"]}', ['\x00']),
     (b'{"tags":["\\u0000","a"]}', ['\x00', 'a']),
   ):
     req = _make_request(media_type='application/json', body=body)
@@ -1100,6 +1137,14 @@ def _() -> None:
 
 @utest_run
 def _() -> None:
+  'Endpoint: a list body_field rejects a JSON scalar body and a whole form body, rather than wrapping them in a list.'
+  for req in (_make_request(media_type='application/json', body=b'1'), _urlencoded_request('a=1')):
+    ep = ListBodyFieldEndpoint(req, path_params={})
+    utest_exc(ResponseError, ep.prepare_for_request, req)
+
+
+@utest_run
+def _() -> None:
   'Endpoint: body_field fills a scalar field from a JSON scalar body.'
   req = _make_request(media_type='application/json', body=b'42')
   ep = IntBodyFieldEndpoint(req, path_params={})
@@ -1201,6 +1246,124 @@ def _() -> None:
   req = _make_request(media_type='application/json', body=b'{"x":1}')
   ep = BarePayloadEndpoint(req, path_params={})
   utest_exc(ResponseError, ep.prepare_for_request, req)
+
+
+# remaining_field: a `dict[str,V]` field collects every undeclared query and body param.
+
+class RemainingEndpoint(Endpoint):
+  max_body_bytes = 1024
+  remaining_field = 'extras'
+  class Get:
+    q:str
+    extras:dict[str,int]
+  def get(self, request:Request, fields:Get) -> Response:
+    return Response()
+  class Post:
+    q:str
+    extras:dict[str,list[str]]
+  def post(self, request:Request, fields:Post) -> Response:
+    return Response()
+  class Delete:
+    q:str
+  def delete(self, request:Request, fields:Delete) -> Response:
+    return Response()
+
+
+class RemainingAnyEndpoint(Endpoint):
+  max_body_bytes = 1024
+  remaining_field = 'extras'
+  class Post:
+    extras:dict[str,Any]
+  def post(self, request:Request, fields:Post) -> Response:
+    return Response()
+
+
+class RemainingOptEndpoint(Endpoint):
+  remaining_field = 'extras'
+  class Get:
+    extras:dict[str,int|None]
+  def get(self, request:Request, fields:Get) -> Response:
+    return Response()
+
+
+def remaining_fields(cls:type[Endpoint], req:Request, path_params:dict[str,str]|None=None) -> Any:
+  'Construct and prepare an endpoint, then return its remaining field value.'
+  ep = cls(req, path_params=path_params or {})
+  ep.prepare_for_request(req)
+  return fields_of(ep).extras
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: the remaining field collects undeclared query params converted to its value type.'
+  utest(dict(year=2020, page=3), remaining_fields, RemainingEndpoint, _make_request(query=dict(q='x', year='2020', page='3')))
+  utest({}, remaining_fields, RemainingEndpoint, _make_request(query=dict(q='x')))
+  # The remaining field name is not a parameter name; a param of that name is collected.
+  utest(dict(extras=1), remaining_fields, RemainingEndpoint, _make_request(query=dict(q='x', extras='1')))
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: remaining entries follow the field rules of the value type.'
+  utest_exc(ResponseError, remaining_fields, RemainingEndpoint, _make_request(query=dict(q='x', year='abc')))
+  utest_exc(ResponseError, remaining_fields, RemainingEndpoint, _make_request(query=dict(q='x', year=['1', '2'])))
+  utest(dict(a=None, b=1), remaining_fields, RemainingOptEndpoint, _make_request(query=dict(a='', b='1')))
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a dict[str,list[str]] remaining field collects repeated keys, single values and the NUL marker.'
+  utest(dict(a=['1', '2'], b=['x'], c=[]), remaining_fields, RemainingEndpoint, _urlencoded_request('q=x&a=1&a=2&b=x&c=%00'))
+  utest(dict(a=['1'], b=['2']), remaining_fields, RemainingEndpoint,
+    _make_request(query=dict(a='1'), media_type='application/x-www-form-urlencoded', body=b'q=x&b=2'))
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: remaining entries from JSON are converted as submitted.'
+  req = _make_request(media_type='application/json', body=b'{"q":"x","a":["1","2"]}')
+  utest(dict(a=['1', '2']), remaining_fields, RemainingEndpoint, req)
+  req = _make_request(media_type='application/json', body=b'{"q":"x","a":"1"}')
+  utest_exc(ResponseError, remaining_fields, RemainingEndpoint, req)
+  req = _make_request(media_type='application/json', body=b'{"a":[1,"x"],"b":{"c":null}}')
+  utest(dict(a=[1, 'x'], b=dict(c=None)), remaining_fields, RemainingAnyEndpoint, req)
+  utest_exc(ResponseError, remaining_fields, RemainingAnyEndpoint, _urlencoded_request('a=1&a=2'))
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: remaining entries reject duplicates across sources; path params and other methods are not collected.'
+  req = _make_request(query=dict(a='1'), media_type='application/x-www-form-urlencoded', body=b'q=x&a=2')
+  utest_exc(ResponseError, remaining_fields, RemainingEndpoint, req)
+  utest_exc(ResponseError, RemainingEndpoint, _make_request(query=dict(q='x')), dict(a='1'))
+  utest_exc(ResponseError, RemainingEndpoint, _method_request('DELETE', query=dict(q='x', a='1')), {})
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: the expect_100_continue hook sees remaining entries from the query.'
+  req = _make_request(query=dict(a='1'), media_type='application/x-www-form-urlencoded', body=b'q=x')
+  ep = RemainingEndpoint(req, path_params={})
+  utest_val(dict(a=['1']), fields_of(ep).extras)
+
+
+def _define_remaining_endpoint(remaining_type:Any, **attrs:Any) -> type[Endpoint]:
+  'Define a remaining-field endpoint class with the given field type and class attributes; definition errors raise.'
+  Post = type('Post', (), {'__annotations__': {'extras': remaining_type}})
+  def post(self:Endpoint, request:Request, fields:Any) -> Response:
+    return Response()
+  post.__annotations__['fields'] = Post
+  return type('E', (Endpoint,), {'remaining_field': 'extras', 'Post': Post, 'post': post, **attrs})
+
+
+# Remaining field definition errors.
+utest_exc(TypeError, _define_remaining_endpoint, dict[str,int]|None)
+utest_exc(TypeError, _define_remaining_endpoint, dict[int,int])
+utest_exc(TypeError, _define_remaining_endpoint, list[str])
+utest_exc(TypeError, _define_remaining_endpoint, dict[str,Callable[[int],int]])
+utest_exc(TypeError, _define_remaining_endpoint, dict[str,int], body_field='extras')
+utest_exc(TypeError, _define_remaining_endpoint, dict[str,int], converters=dict(extras=int))
+utest_exc(TypeError, _define_remaining_endpoint, dict[str,int], remaining_field='missing')
 
 
 # body_field with a custom Transtructor: a selector chooses a concrete subtype from the top-level body.
@@ -1761,6 +1924,26 @@ def _() -> None:
 
 @utest_run
 def _() -> None:
+  'A function **kwargs parameter collects the undeclared query params, converted to its annotated value type.'
+  def search(request:Request, /, q:str, **filters:int) -> Response:
+    return Response(body=f'{q}:{sorted(filters.items())}')
+
+  def respond(query:dict[str,str|int|list[str]]) -> bytes:
+    req = _make_request(query)
+    handler = Router({'/': get_endpoint(search)}, default_public=True).resolve_route(req).get_handler(req)
+    handler.prepare_for_request(req)
+    body = handler.handle_request(req).body
+    assert isinstance(body, bytes)
+    return body
+
+  utest(b'x:[]', respond, dict(q='x'))
+  utest(b"x:[('filters', 3), ('request', 2), ('year', 1)]", respond, dict(q='x', year='1', request='2', filters='3'))
+  utest_exc(BadRequestError, respond, dict(q='x', year='abc'))
+  utest_exc(BadRequestError, respond, dict(q='x', year=['1', '2']))
+
+
+@utest_run
+def _() -> None:
   'A function decorated with functools.wraps is adapted using the signature and annotations of the wrapped function.'
   def traced[**P](fn:Callable[P,Response]) -> Callable[P,Response]:
     @wraps(fn)
@@ -1795,6 +1978,10 @@ def _() -> None:
     return Response()
   def variadic(request:Request, *values:int) -> Response:
     return Response()
+  def kwargs_request(request:Request, **values:int) -> Response:
+    return Response()
+  def kwargs_unannotated(request:Request, /, **values) -> Response: # type: ignore[no-untyped-def] # Intentionally malformed.
+    return Response()
   def unannotated(request:Request, count) -> Response: # type: ignore[no-untyped-def] # Intentionally malformed.
     return Response()
   def default(request:Request, count:int=1) -> Response:
@@ -1816,6 +2003,8 @@ def _() -> None:
     (wrong_name, signature_msg),
     (keyword_request, signature_msg),
     (variadic, signature_msg),
+    (kwargs_request, 'takes **values, so it must declare `request` as positional-only: `(request, /, ...)`.'),
+    (kwargs_unannotated, '.values must be annotated.'),
     (wrong_request, '.request must be annotated as Request.'),
     (unannotated, '.count must be annotated.'),
     (default, 'parameters must not have defaults; use optional field types for missing values.'),
@@ -1832,6 +2021,32 @@ def _() -> None:
   utest_exc(TypeError(f'unsupported field type: {Callable[[],int]!r}; callable types cannot be constructed from request params.'),
     get_endpoint, callable_field)
   utest_exc(TypeError('expected a plain function; received int: 3.'), get_endpoint, 3)
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a JSON scalar for a list field with a custom converter is rejected before conversion.'
+  req = _make_request(media_type='application/json', body=b'{"tags":"ab"}')
+  ep = ListConverterEndpoint(req, path_params={})
+  utest_exc(BadRequestError("Expected an array for parameter 'tags'."), ep.prepare_for_request, req)
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: errors for remaining entries do not reflect the client-chosen name.'
+  private_input = 'private-person@example.test'
+  requests = [
+    _make_request(query={'q': 'x', private_input: 'abc'}), # Invalid value.
+    _make_request(query={'q': 'x', private_input: ['1', '2']}), # Multiple values.
+    _make_request(query={private_input: '1'}, media_type='application/x-www-form-urlencoded',
+      body=f'q=x&{private_input}=2'.encode()), # Duplicate.
+  ]
+  for req in requests:
+    try: remaining_fields(RemainingEndpoint, req)
+    except BadRequestError as e:
+      text = ''.join(format_exception(e))
+      utest_val(False, private_input in text, desc='remaining entry error omits private input')
+    else: utest_val('BadRequestError', 'no exception', desc='remaining entry error')
 
 
 # Conversion failures and unknown parameter names must not reflect private input in ordinary tracebacks.
