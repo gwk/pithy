@@ -208,6 +208,11 @@ utest(1, prefigure_union_ttor.transtruct, int|None, '1')
 utest([None, 1], prefigure_union_ttor.transtruct, list[int|None], ['NA', '1'])
 
 
+# Primitive conversion does not consult prefigures, so registering one for a primitive type is an error.
+for _primitive in (Any, bool, bytes, float, int, None, object, str, type):
+  utest_exc(TypeError, prefigure_union_ttor.prefigure, _primitive, _utest_label=f'prefigure for primitive {_primitive}')
+
+
 # A selector registered for a generic collection type is found; the exact generic alias is the key.
 alias_selector_ttor = Transtructor(strict=False)
 alias_selector_calls:list[Any] = []

@@ -636,8 +636,14 @@ class Transtructor:
     This is the method by which transtructors can handle misshapen or otherwise raw data.
 
     `datatype` may also be a non-class form such as a generic alias, union or Literal form. These forms are matched exactly.
-    A prefigure registered for a primitive type such as `int` or `str` is never applied.
+
+    Primitive types such as `int` and `str` are converted without consulting prefigures, so registering one raises TypeError.
+    This includes `object`: lookup walks the MRO, so a prefigure registered for it would instead apply to every other class.
     '''
+    normalized = normalize_type_form(datatype)
+    if normalized in primitive_transtructors:
+      raise TypeError(f'prefigure cannot be registered for primitive type {datatype!r}; primitive conversion does not consult prefigures.')
+
     def prefigure_decorator(fn:PrefigureFn) -> PrefigureFn:
         self.prefigures[datatype] = fn
         return fn
