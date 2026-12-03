@@ -361,10 +361,10 @@ class HtmlPhrasingParent(HtmlNode):
     '''
     Add a set of checkboxes to the node, representing a subset of `choices`.
     All of the checkboxes share `name` and each has a distinct `value`, so the request carries the checked values as a
-    multi-value field; declare the endpoint field as `list[T]`, e.g. `list[Literal[...]]`.
+    multi-value field; declare the endpoint field as `set[T]`, e.g. `set[Literal[...]]`, or as `list[T]` to keep the order.
     Each checkbox has `data-pithy-checkbox="set"` to opt into pithy.js submission handling.
     HTML sends nothing for the name when no box is checked, so pithy.js sends a single NUL character in that case,
-    which `pithy.web.endpoint` list fields accept as the empty list; see `isSetCheckbox` in pithy.js.
+    which `pithy.web.endpoint` multi-value fields accept as the empty collection; see `isSetCheckbox` in pithy.js.
     Compare `labeled_radios`, which selects exactly one of the choices, and `Input.bool_checkbox`, for a single bool.
     `require_one` adds client side validation to require that at least one box is checked.
     `desc_singular` is used for the client side validation message.

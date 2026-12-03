@@ -38,41 +38,50 @@ def _method_request(method:str, query:dict[str,str|int|list[str]]|None=None, *, 
   return replace(req, method=method)
 
 
-# _unwrap_field_type: analyze into (field_type, is_optional, is_list).
-utest((int, False, False), _unwrap_field_type, int)
-utest((int|None, True, False), _unwrap_field_type, int|None)
-utest((list[int], False, True), _unwrap_field_type, list[int])
-utest((list[int]|None, True, True), _unwrap_field_type, list[int]|None)
-utest((str|None, True, False), _unwrap_field_type, str|None)
+# _unwrap_field_type: analyze into (field_type, is_optional, multi_type).
+utest((int, False, None), _unwrap_field_type, int)
+utest((int|None, True, None), _unwrap_field_type, int|None)
+utest((list[int], False, list), _unwrap_field_type, list[int])
+utest((list[int]|None, True, list), _unwrap_field_type, list[int]|None)
+utest((str|None, True, None), _unwrap_field_type, str|None)
 
 # Literal, Annotated and alias type forms are decomposed like any other type form.
 type _Ids = list[int]
 type _OptName = str|None
 
-utest((Literal['a','b'], False, False), _unwrap_field_type, Literal['a','b'])
-utest((Literal['a','b']|None, True, False), _unwrap_field_type, Literal['a','b']|None)
-utest((list[Literal['a','b']], False, True), _unwrap_field_type, list[Literal['a','b']])
-utest((list[Literal['a','b']]|None, True, True), _unwrap_field_type, list[Literal['a','b']]|None)
-utest((int, False, False), _unwrap_field_type, Annotated[int,'meta'])
-utest((list[int], False, True), _unwrap_field_type, Annotated[list[int],'meta'])
-utest((list[int], False, True), _unwrap_field_type, _Ids)
+utest((Literal['a','b'], False, None), _unwrap_field_type, Literal['a','b'])
+utest((Literal['a','b']|None, True, None), _unwrap_field_type, Literal['a','b']|None)
+utest((list[Literal['a','b']], False, list), _unwrap_field_type, list[Literal['a','b']])
+utest((list[Literal['a','b']]|None, True, list), _unwrap_field_type, list[Literal['a','b']]|None)
+utest((int, False, None), _unwrap_field_type, Annotated[int,'meta'])
+utest((list[int], False, list), _unwrap_field_type, Annotated[list[int],'meta'])
+utest((list[int], False, list), _unwrap_field_type, _Ids)
 # The alias union member is not expanded by top-level normalization; is_a normalizes members recursively during validation.
-utest((_Ids|None, True, True), _unwrap_field_type, _Ids|None)
-utest((str|None, True, False), _unwrap_field_type, _OptName)
-utest((NoneType, False, False), _unwrap_field_type, None)
+utest((_Ids|None, True, list), _unwrap_field_type, _Ids|None)
+utest((str|None, True, None), _unwrap_field_type, _OptName)
+utest((NoneType, False, None), _unwrap_field_type, None)
 
-# A union field type is converted as a whole; only the outer type form sets the optional and list flags.
-utest((int|str, False, False), _unwrap_field_type, int|str)
-utest((int|str|None, True, False), _unwrap_field_type, int|str|None)
-utest((list[int]|int, False, False), _unwrap_field_type, list[int]|int)
+# A union field type is converted as a whole; only the outer type form sets the optional and multi-value flags.
+utest((int|str, False, None), _unwrap_field_type, int|str)
+utest((int|str|None, True, None), _unwrap_field_type, int|str|None)
+utest((list[int]|int, False, None), _unwrap_field_type, list[int]|int)
 # Accepted here even though the transtructor will require a selector for it when converters are resolved.
-utest((list[int]|list[str], False, False), _unwrap_field_type, list[int]|list[str])
+utest((list[int]|list[str], False, None), _unwrap_field_type, list[int]|list[str])
+
+# Variadic tuple, set and frozenset fields are multi-value; other collection types, including fixed-length tuples, are not.
+utest((tuple[int,...], False, tuple), _unwrap_field_type, tuple[int,...])
+utest((set[int], False, set), _unwrap_field_type, set[int])
+utest((frozenset[str]|None, True, frozenset), _unwrap_field_type, frozenset[str]|None)
+utest((tuple[int,int], False, None), _unwrap_field_type, tuple[int,int])
+utest((dict[str,int], False, None), _unwrap_field_type, dict[str,int])
 
 # Rejected type forms.
 utest_exc(TypeError, _unwrap_field_type, list[int,str]) # type: ignore[misc] # Unsupported multi-parameter list (invalid statically).
 utest_exc(TypeError, _unwrap_field_type, Callable[[int],int]) # Callables would pass the raw request value through unconverted.
 utest_exc(TypeError, _unwrap_field_type, type[int]) # Likewise; the origin of `type[T]` is callable.
 utest_exc(TypeError, _unwrap_field_type, TypeVar('T')) # Not a constructible type form.
+utest_exc(TypeError, _unwrap_field_type, set[list[int]]) # Set elements must be hashable.
+utest_exc(TypeError, _unwrap_field_type, frozenset[dict[str,int]]|None)
 
 
 # Basic field types.
@@ -574,7 +583,88 @@ def _make_mistyped_shared_converter_endpoint() -> type[Endpoint]:
 utest_exc(TypeError, _make_mistyped_shared_converter_endpoint)
 
 
+# Set and frozenset fields: multi-value fields that collapse duplicates, as `set()` does.
+
+Channel = Literal['email', 'sms', 'push']
+
+class SetEndpoint(Endpoint):
+  max_body_bytes = 1024
+  class Get:
+    channels:set[Channel]
+  def get(self, request:Request, fields:Get) -> Response:
+    return Response()
+  class Post:
+    channels:set[Channel]
+    tags:frozenset[str]|None
+    ids:tuple[int,...]|None
+    point:tuple[int,int]|None
+  def post(self, request:Request, fields:Post) -> Response:
+    return Response()
+
+
+def set_fields(body:str, media_type:str='application/x-www-form-urlencoded') -> dict[str,Any]:
+  'Construct and prepare a SetEndpoint POST from a body, returning its field values.'
+  req = _make_request(media_type=media_type, body=body.encode())
+  ep = SetEndpoint(req, path_params={})
+  ep.prepare_for_request(req)
+  return {k: getattr(ep._fields_obj, k) for k in ep._fields}
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: set and frozenset fields collect repeated form keys, collapsing duplicates.'
+  utest(dict(channels={'email', 'push'}, tags=None, ids=None, point=None), set_fields, 'channels=email&channels=push')
+  utest(dict(channels={'email'}, tags=frozenset({'a'}), ids=None, point=None), set_fields,
+    'channels=email&channels=email&tags=a')
+  utest(dict(channels=set(), tags=frozenset(), ids=None, point=None), set_fields, 'channels=%00&tags=%00') # The empty set.
+  # Empty strings remain elements.
+  utest(dict(channels={'sms'}, tags=frozenset({''}), ids=None, point=None), set_fields, 'channels=sms&tags=')
+  utest_exc(BadRequestError, set_fields, 'channels=fax')
+  utest_exc(BadRequestError, set_fields, 'channels=%00&channels=sms')
+  utest_exc(BadRequestError, set_fields, '') # A required set field must be submitted.
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: set fields from JSON require an array; null fills an optional set field with None.'
+  utest(dict(channels={'sms'}, tags=None, ids=None, point=None), set_fields, '{"channels":["sms","sms"],"tags":null}',
+    'application/json')
+  utest_exc(BadRequestError, set_fields, '{"channels":"sms"}', 'application/json')
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a variadic tuple field is multi-value and keeps order and duplicates; a fixed-length tuple is a single value.'
+  utest(dict(channels={'sms'}, tags=None, ids=(3, 1, 3), point=None), set_fields, 'channels=sms&ids=3&ids=1&ids=3')
+  utest(dict(channels={'sms'}, tags=None, ids=(2,), point=None), set_fields, 'channels=sms&ids=2')
+  utest(dict(channels={'sms'}, tags=None, ids=(), point=None), set_fields, 'channels=sms&ids=%00')
+  utest(dict(channels={'sms'}, tags=None, ids=(1, 2), point=(3, 4)), set_fields,
+    '{"channels":["sms"],"ids":[1,2],"point":[3,4]}', 'application/json')
+  utest_exc(BadRequestError, set_fields, 'channels=sms&point=3&point=4') # A fixed-length tuple rejects a repeated key.
+  utest_exc(BadRequestError, set_fields, '{"channels":["sms"],"ids":2}', 'application/json')
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: set fields collect repeated query keys.'
+  req = _make_request(query=dict(channels=['push', 'email', 'push']))
+  ep = SetEndpoint(req, path_params={})
+  ep.prepare_for_request(req)
+  utest_val({'push', 'email'}, fields_of(ep).channels)
+
+
+@utest_run
+def _() -> None:
+  'Router: a route param cannot fill a set field.'
+  utest_exc(TypeError("Route '/{channels}': SetEndpoint.Get.channels: a path param cannot fill a multi-value field."),
+    Router, {'/{channels}': SetEndpoint}, default_public=True)
+
+
 # Typed converter input: raw values are transtructed to the annotated parameter type before the converter is called.
+
+def _drop_blank(raw:set[str]) -> set[str]:
+  return {el for el in raw if el}
+
 
 def _double(raw:int) -> int:
   return raw * 2
@@ -597,8 +687,12 @@ class _ColorParser:
 class TypedConverterEndpoint(Endpoint):
   max_body_bytes = 1024
   converters = {'color': _ColorParser.parse, 'count': _double, 'opt_count': _double_opt, 'opt': _parse_opt_color,
-    'strict_opt': _parse_color, 'colors': _parse_color, 'opt_colors': _parse_color}
+    'strict_opt': _parse_color, 'colors': _parse_color, 'opt_colors': _parse_color, 'color_set': _parse_color,
+    'color_seq': _parse_color, 'sorted_set': _drop_blank}
   class Post:
+    color_seq:tuple[Color,...]|None
+    color_set:frozenset[Color]|None
+    sorted_set:set[str]|None
     color:Color|None
     count:int|None
     opt_count:int|None
@@ -650,6 +744,16 @@ def _() -> None:
   utest({}, typed_converter_fields, '{"opt_colors":null}', 'application/json') # Null skips the element converter.
   utest_exc(BadRequestError, typed_converter_fields, 'colors=red&colors=purple')
   utest_exc(BadRequestError, typed_converter_fields, '{"colors":"red"}', 'application/json')
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: an element converter for a set field collects into the field container; a set input takes the whole set.'
+  utest(dict(color_set=frozenset({Color.red, Color.blue})), typed_converter_fields,
+    'color_set=red&color_set=blue&color_set=red')
+  utest(dict(color_set=frozenset()), typed_converter_fields, 'color_set=%00')
+  utest(dict(color_seq=(Color.red, Color.red)), typed_converter_fields, 'color_seq=red&color_seq=red')
+  utest(dict(sorted_set={'a'}), typed_converter_fields, 'sorted_set=a&sorted_set=&sorted_set=a')
 
 
 def _define_converter_endpoint(converter:Any) -> type[Endpoint]:
@@ -1522,6 +1626,21 @@ def _() -> None:
   req = _make_request(query=dict(a='1'), media_type='application/x-www-form-urlencoded', body=b'q=x')
   ep = RemainingEndpoint(req, path_params={})
   utest_val(dict(a=['1']), fields_of(ep).extras)
+
+
+class RemainingSetEndpoint(Endpoint):
+  remaining_field = 'extras'
+  class Get:
+    extras:dict[str,set[int]]
+  def get(self, request:Request, fields:Get) -> Response:
+    return Response()
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a remaining field with a set value type collects each key as a set.'
+  req = _make_request(query=dict(a=['1', '2', '1'], b='3'))
+  utest(dict(a={1, 2}, b={3}), remaining_fields, RemainingSetEndpoint, req)
 
 
 def _define_remaining_endpoint(remaining_type:Any, **attrs:Any) -> type[Endpoint]:

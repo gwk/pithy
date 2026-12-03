@@ -34,6 +34,12 @@ handler_methods:dict[str,str] = {m: m.lower() for m in ('DELETE', 'GET', 'PATCH'
 # Methods whose requests may carry a body. A request body on any other method is rejected at construction.
 body_methods:frozenset[str] = frozenset({'PATCH', 'POST', 'PUT'})
 
+multi_value_types:tuple[type,...] = (list, tuple, set, frozenset)
+'''
+The container classes that mark a field as multi-value when they are the outermost type form, apart from optionality.
+A tuple field is multi-value only in its variadic form `tuple[T,...]`; a fixed-length tuple is a single structured value.
+'''
+
 # Method names that are reserved so that a subclass does not define one expecting it to be dispatched to.
 _reserved_method_names = frozenset({'connect', 'head', 'options', 'trace'})
 
@@ -43,7 +49,7 @@ class _FieldInfo:
   name:str
   field_type:TypeForm[Any] # The declared field type form, normalized; drives conversion and validates converted values.
   is_optional:bool
-  is_list:bool
+  multi_type:type|None # The container class of a multi-value field: list, set or frozenset; None for a single-value field.
   converter:_Converter|None # The custom converter from the `converters` class variable, if any.
   # Whole-field conversion functions; None until lazily resolved against the transtructor.
   convert_str:Callable[[object],object]|None # For string sources (path, query, form data): transtructs with `blank_to_none=True`.
@@ -55,7 +61,7 @@ class _Converter:
   'A custom field converter and the statically declared type of its parameter.'
   fn:Callable[[Any],object]
   input_type:TypeForm[Any] # The normalized parameter annotation; raw values are transtructed to it before the call.
-  per_element:bool # True for a list field whose converter takes a single element rather than the whole list.
+  element_container:type|None # For a converter applied per element, the container class to collect the results into.
 
 
 @dataclass(slots=True, frozen=True)
@@ -121,16 +127,21 @@ class Endpoint(RoutableHandler):
 
   For each field, the outermost type form determines the HTTP parameter validation:
   * `T|None` marks the field as optional (None if the parameter is absent or an explicit JSON null);
-  * `list[T]` marks it as multi-value, collecting every value submitted for its key (e.g. multi-select).
-    A single NUL character submitted for the key in form data or query parameters is the empty list;
-    pithy.js sends this for a set of valued checkboxes when none is checked, so that `list[T]` represents the checked subset.
-    NUL mixed with other values is rejected. Empty strings remain list elements.
-    JSON values are converted as submitted: a list field requires a JSON array, and a scalar is rejected.
-  * `list[T]|None` is an optional multi-value field (None if the key is not submitted at all).
+  * `list[T]`, `tuple[T,...]`, `set[T]` or `frozenset[T]` marks it as multi-value,
+    collecting every value submitted for its key (e.g. multi-select).
+    A list or tuple field keeps the values in order; a set field collapses duplicate values, as `set()` does.
+    A single NUL character submitted for the key in form data or query parameters is the empty collection.
+    pithy.js sends this for a set of valued checkboxes when none is checked,
+    so that a field such as `set[Literal['a','b']]` represents the checked subset.
+    NUL mixed with other values is rejected. Empty strings remain elements.
+    JSON values are converted as submitted: a multi-value field requires a JSON array, and a scalar is rejected.
+  * An optional multi-value field such as `list[T]|None` is None if the key is not submitted at all.
 
   Form data and query parameters express multiple values by repeating a key.
   Only a multi-value field accepts a repeated key; every other field rejects it, including `Any`, `object`
   and unions with a list member such as `str|list[str]`. The shape of a value thus never depends on how many were submitted.
+  Other collection types are single-value fields; e.g. a fixed-length tuple such as `tuple[int,int]` can be filled
+  from a JSON array, but not from repeated form keys.
 
   ## Blank Values
 
@@ -174,9 +185,10 @@ class Endpoint(RoutableHandler):
   To treat blank text as absent, convert explicitly, e.g. `def nonblank(raw:str) -> str|None: return raw or None`.
   Declare `raw:Any` to receive the raw value unaltered.
 
-  For a list field, the framework normalizes the list as for any other list field (see above).
-  If `I` is a list type, the converter receives the whole list; otherwise it is called for each element.
-  A JSON null for an optional list field becomes None without calling an element converter.
+  For a multi-value field, the framework normalizes the values as for any other multi-value field (see above).
+  If `I` is itself a multi-value type, e.g. `list[str]`, the converter receives the whole collection.
+  Otherwise it is called for each element, and the results are collected into the container type of the field.
+  A JSON null for an optional multi-value field becomes None without calling an element converter.
   The converter of the body field always receives the whole body.
 
   To share converters across endpoints, compose module-level dicts in the class body,
@@ -324,14 +336,14 @@ class Endpoint(RoutableHandler):
         if name == cls.remaining_field:
           remaining = _remaining_value_info(f'{cls.__qualname__}.{class_name}.{name}', name, hint)
           continue
-        field_type, is_optional, is_list = _unwrap_field_type(hint)
+        field_type, is_optional, multi_type = _unwrap_field_type(hint)
         # Converter signatures are analyzed now; all conversion functions resolve lazily when the class is first used,
         # so that prefigure/selector customizations registered after the class body are honored.
         converter:_Converter|None = None
         if (fn := converters.get(name)) is not None:
           converter = _analyze_converter(f'{cls.__qualname__}: converter {name!r}', fn,
-            is_list=is_list and name != cls.body_field)
-        fields[name] = _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, is_list=is_list,
+            multi_type=(None if name == cls.body_field else multi_type))
+        fields[name] = _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, multi_type=multi_type,
           converter=converter, convert_str=None, convert_typed=None)
       specs[method] = _MethodSpec(method=method, handler_name=handler_name, fields_class=fields_class, fields=fields,
         remaining=remaining)
@@ -409,7 +421,7 @@ class Endpoint(RoutableHandler):
           desc = f'{spec.handler_name} has no fields class' if spec.fields_class is NoneType else (
             f'{cls.__qualname__}.{spec.fields_class.__name__} does not declare it')
           raise TypeError(f'{cls.__qualname__}: route param {name!r} is not a field: {desc}.')
-        if field.is_list:
+        if field.multi_type:
           raise TypeError(f'{cls.__qualname__}.{spec.fields_class.__name__}.{name}: '
             'a path param cannot fill a multi-value field.')
 
@@ -564,7 +576,7 @@ class Endpoint(RoutableHandler):
     Convert and set a single field, or an entry of the remaining field for an undeclared query or body param.
     `is_str_source` is True for path, query and form data, where every value is a string.
     Such sources transtruct with `blank_to_none=True`.
-    `accept_empty_list_marker` is True for query and form data, where a lone NUL value denotes the empty list.
+    `accept_empty_list_marker` is True for query and form data, where a lone NUL value denotes the empty collection.
     '''
     field = self._fields.get(name)
     is_remaining = False
@@ -584,11 +596,11 @@ class Endpoint(RoutableHandler):
     self._fill_param_sources[name] = source
     convert = field.convert_str if is_str_source else field.convert_typed
     assert convert is not None # Resolved by _resolve_converters at construction.
-    if field.is_list and source == 'path':
+    if field.multi_type and source == 'path':
       # The Router rejects this at registration; this catches endpoints constructed by other means.
       raise TypeError(f'{type(self).__qualname__}.{self._spec.fields_class.__name__}.{name}: '
         'a path param cannot fill a multi-value field.')
-    if field.is_list and not (source == 'body' and self.body_field):
+    if field.multi_type and not (source == 'body' and self.body_field):
       # A whole body filling the body field is a single value, converted as submitted.
       if is_str_source:
         # A single string value fills a multi-value field as a one-element list.
@@ -598,7 +610,7 @@ class Endpoint(RoutableHandler):
             raise BadRequestError(f'Empty-list NUL marker mixed with other values for {label}.')
           raw = []
       elif raw is not None and not isinstance(raw, list):
-        # Typed (JSON) values are converted as submitted, so a list field requires a JSON array.
+        # Typed (JSON) values are converted as submitted, so a multi-value field requires a JSON array.
         # Checking here also protects custom converters from scalars, e.g. a string they might iterate.
         # None (an explicit JSON null) is left for the field type to accept or reject.
         raise BadRequestError(f'Expected an array for {label}.')
@@ -691,12 +703,12 @@ def _transtruct_converter(tf:TranstructFn[Any]) -> Callable[[object],object]:
   return lambda raw: tf(raw, None)
 
 
-def _analyze_converter(desc:str, fn:Callable[[Any],object], *, is_list:bool) -> _Converter:
+def _analyze_converter(desc:str, fn:Callable[[Any],object], *, multi_type:type|None) -> _Converter:
   '''
   Inspect the signature of a custom converter statically and return its analysis.
   The converter must take exactly one parameter, positional and annotated with a supported field type form.
-  `is_list` is True for a list field that is not the body field; its converter is applied per element
-  unless its input type is itself a list.
+  `multi_type` is the container class of a multi-value field that is not the body field, or None.
+  The converter of such a field is applied per element unless its input type is itself a multi-value type.
   '''
   if iscoroutinefunction(fn) or isasyncgenfunction(fn) or isgeneratorfunction(fn):
     raise TypeError(f'{desc}: must be a synchronous function, not a coroutine or generator function.')
@@ -710,25 +722,26 @@ def _analyze_converter(desc:str, fn:Callable[[Any],object], *, is_list:bool) -> 
   if annotation is Parameter.empty:
     raise TypeError(f'{desc}: parameter {params[0].name!r} must be annotated with the input type; '
       'define the converter with `def`, since a lambda cannot be annotated.')
-  try: input_type, _, input_is_list = _unwrap_field_type(annotation)
+  try: input_type, _, input_multi_type = _unwrap_field_type(annotation)
   except TypeError as e: raise TypeError(f'{desc}: input type: {e}') from e
-  return _Converter(fn=fn, input_type=input_type, per_element=is_list and not input_is_list)
+  return _Converter(fn=fn, input_type=input_type, element_container=(None if input_multi_type else multi_type))
 
 
 def _custom_converter(converter:_Converter, tf:TranstructFn[Any]) -> Callable[[object],object]:
   'Compose a custom converter with the transtruct function for its input type, into a field converter.'
   fn = converter.fn
-  if converter.per_element:
+  if container := converter.element_container:
     # The raw value has already been normalized to a list, or is None from an explicit JSON null.
-    return lambda raw: None if raw is None else [fn(tf(el, None)) for el in cast(list[object], raw)]
+    return lambda raw: None if raw is None else container(fn(tf(el, None)) for el in cast(list[object], raw))
   return lambda raw: fn(tf(raw, None))
 
 
-def _unwrap_field_type(hint:TypeForm[Any]) -> tuple[TypeForm[Any],bool,bool]:
+def _unwrap_field_type(hint:TypeForm[Any]) -> tuple[TypeForm[Any],bool,type|None]:
   '''
-  Analyze an endpoint field type form hint into (field_type, is_optional, is_list).
+  Analyze an endpoint field type form hint into (field_type, is_optional, multi_type).
   `field_type` is the normalized declared type; it drives conversion and converted values are validated against it.
-  Only the outermost type form sets the optional and list flags; see the Endpoint class docstring for the field type rules.
+  `multi_type` is the container class of a multi-value field (one of `multi_value_types`), or None.
+  Only the outermost type form sets these flags; see the Endpoint class docstring for the field type rules.
   The unwrapped element type is checked for developer errors but not returned; conversion operates on the full field type.
   '''
   field_type = normalize_type_form(hint)
@@ -736,16 +749,27 @@ def _unwrap_field_type(hint:TypeForm[Any]) -> tuple[TypeForm[Any],bool,bool]:
   is_optional = False
   if get_origin(hint) is Union and NoneType in get_args(hint):
     # The unwrapping here only determines the HTTP semantics flags and exposes the inner types for checking;
-    # the full field type, including the optional and list forms, is what gets converted and validated.
+    # the full field type, including the optional and multi-value forms, is what gets converted and validated.
     is_optional = True
     hint = normalize_type_form(nonopt_type(hint))
-  is_list = get_origin(hint) is list
-  if is_list:
-    args = get_args(hint)
-    if len(args) != 1: raise TypeError(f'incorrect list field type: {hint!r}') # Python accepts e.g. `list[int,str]` at runtime.
+  origin = get_origin(hint)
+  args = get_args(hint)
+  multi_type:type|None = None
+  if origin is tuple:
+    if len(args) == 2 and args[1] is Ellipsis: # The variadic form; a fixed-length tuple is a single value.
+      multi_type = tuple
+      hint = normalize_type_form(args[0])
+  elif origin in multi_value_types:
+    assert isinstance(origin, type)
+    multi_type = origin
+    if len(args) != 1: # Python accepts e.g. `list[int,str]` at runtime.
+      raise TypeError(f'incorrect {origin.__name__} field type: {hint!r}')
     hint = normalize_type_form(args[0])
+    element_class = get_origin(hint) or hint
+    if origin is not list and isinstance(element_class, type) and element_class.__hash__ is None:
+      raise TypeError(f'unsupported field type: {field_type!r}; set elements must be hashable.')
   _check_field_type(hint)
-  return (field_type, is_optional, is_list)
+  return (field_type, is_optional, multi_type)
 
 
 def _remaining_value_info(desc:str, name:str, hint:TypeForm[Any]) -> _FieldInfo:
@@ -757,9 +781,9 @@ def _remaining_value_info(desc:str, name:str, hint:TypeForm[Any]) -> _FieldInfo:
   args = get_args(dict_type)
   if get_origin(dict_type) is not dict or len(args) != 2 or args[0] is not str:
     raise TypeError(f'{desc}: the remaining field must be declared as `dict[str,V]`; received {hint!r}.')
-  try: field_type, is_optional, is_list = _unwrap_field_type(args[1])
+  try: field_type, is_optional, multi_type = _unwrap_field_type(args[1])
   except TypeError as e: raise TypeError(f'{desc}: {e}') from e
-  return _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, is_list=is_list,
+  return _FieldInfo(name=name, field_type=field_type, is_optional=is_optional, multi_type=multi_type,
     converter=None, convert_str=None, convert_typed=None)
 
 
