@@ -11,7 +11,7 @@ from .endpoint import Endpoint, get_endpoint, GetHandler
 from .errors import MethodNotAllowedError, NotFoundError
 from .handler import RoutableHandler
 from .request import Request
-from .routetree import build_route_tree, FixedRouteKey, RouteTree
+from .routetree import build_route_tree, FixedRouteKey, route_param_names, RouteTree
 from .util import decode_path_segments
 
 
@@ -91,6 +91,11 @@ class Router:
     self._conceal_from:ConcealFrom = conceal_from if has_restrictions else 'none'
     #^ With only public routes there is nothing to conceal.
     fixed_routes, pattern_tree = build_route_tree(handler_routes)
+    # Check the route params against the endpoint fields only after the tree has validated the route patterns.
+    for path, handler_cls in handler_routes.items():
+      if not issubclass(handler_cls, Endpoint): continue
+      try: handler_cls._check_route_params(route_param_names(path))
+      except TypeError as e: raise TypeError(f'Route {path!r}: {e}') from e
     self.fixed_routes:dict[FixedRouteKey,type[RoutableHandler]] = fixed_routes
     self.pattern_tree:RouteTree[type[RoutableHandler]] = pattern_tree
 

@@ -272,5 +272,10 @@ def _validate_pattern_overlap[V](new:RouteComponentPattern, existing:list[tuple[
         f' {overlap_str!r} with prefix {new.prefix!r} in route: {orig_path!r}.')
 
 
+def route_param_names(path:str) -> list[str]:
+  'Return the names of the params in a route path pattern, in order.'
+  return [RouteComponentPattern.parse(c).name for c in path.split('/') if is_pattern_route(c)]
+
+
 def is_pattern_route(path:str) -> bool:
   return '{' in path or '}' in path

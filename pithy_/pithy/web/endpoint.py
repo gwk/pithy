@@ -1,7 +1,7 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
 from annotationlib import Format
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from http import HTTPStatus
 from inspect import (get_annotations, isasyncgenfunction, iscoroutinefunction, isfunction, isgeneratorfunction, Parameter,
@@ -91,6 +91,9 @@ class Endpoint(RoutableHandler):
   A GET and POST handler sharing a route therefore declare separate schemas,
   so that a page can render with no parameters while its form submission requires them.
   Path parameters shared by several methods are declared in each fields class; this duplication is deliberate.
+  A route param reaches every method of its route, so the Router rejects a route at registration
+  unless every fields class declares each of its params as a single-value field.
+  A handler without a fields class therefore cannot serve a route with params.
 
   An inner fields class must derive directly from `object`.
   Its namespace contains no framework names, so every annotated name in its body is a field,
@@ -368,6 +371,25 @@ class Endpoint(RoutableHandler):
 
 
   @classmethod
+  def _check_route_params(cls, names:Iterable[str]) -> None:
+    '''
+    Raise TypeError unless every fields class declares each route param name as a single-value field.
+    A route param reaches every method of the route, so a fields class that omits it would reject every request.
+    A path param is always a single value, so it cannot fill a multi-value field.
+    '''
+    for spec in cls._specs.values():
+      for name in names:
+        field = spec.fields.get(name)
+        if field is None:
+          desc = f'{spec.handler_name} has no fields class' if spec.fields_class is NoneType else (
+            f'{cls.__qualname__}.{spec.fields_class.__name__} does not declare it')
+          raise TypeError(f'{cls.__qualname__}: route param {name!r} is not a field: {desc}.')
+        if field.is_list:
+          raise TypeError(f'{cls.__qualname__}.{spec.fields_class.__name__}.{name}: '
+            'a path param cannot fill a multi-value field.')
+
+
+  @classmethod
   def _access_targets(cls) -> Mapping[str,object]:
     return {method: getattr(cls, spec.handler_name) for method, spec in cls._specs.items()}
 
@@ -533,6 +555,10 @@ class Endpoint(RoutableHandler):
     self._fill_param_sources[name] = source
     convert = field.convert_str if is_str_source else field.convert_typed
     assert convert is not None # Resolved by _resolve_converters at construction.
+    if field.is_list and source == 'path':
+      # The Router rejects this at registration; this catches endpoints constructed by other means.
+      raise TypeError(f'{type(self).__qualname__}.{self._spec.fields_class.__name__}.{name}: '
+        'a path param cannot fill a multi-value field.')
     if field.is_list and not (source == 'body' and self.body_field):
       # A whole body filling the body field is a single value, converted as submitted.
       if is_str_source:

@@ -145,14 +145,14 @@ def fields_of(ep:Endpoint) -> Any:
 
 
 def endpoint_fields(cls:type[Endpoint], **kwargs:str) -> dict[str,Any]:
-  'Construct an endpoint with path params, prepare it, and return the populated field values.'
-  request = _make_request()
-  ep = cls(request=request, path_params=kwargs)
+  'Construct an endpoint with query params, prepare it, and return the populated field values.'
+  request = _make_request(query=dict(kwargs))
+  ep = cls(request=request, path_params={})
   ep.prepare_for_request(request)
   return {k: getattr(ep._fields_obj, k) for k in ep._fields}
 
 
-# Field parsing from path params (string conversion).
+# Field parsing from string params; endpoint_fields fills them from the query.
 utest(dict(id=42), endpoint_fields, IntEndpoint, id='42')
 utest(dict(name='alice', count=3, ratio=1.5), endpoint_fields, MultiFieldEndpoint, name='alice', count='3', ratio='1.5')
 utest(dict(name='alice', tag='admin'), endpoint_fields, OptionalEndpoint, name='alice', tag='admin')
@@ -164,7 +164,7 @@ utest(dict(t=time(12, 30)), endpoint_fields, TimeEndpoint, t='12:30:00')
 # Error cases.
 utest_exc(ResponseError, endpoint_fields, IntEndpoint) # Missing required param.
 utest_exc(ResponseError, endpoint_fields, IntEndpoint, id='abc') # Bad conversion at construction.
-utest_exc(ResponseError, endpoint_fields, IntEndpoint, id='5', extra='ignored') # Excess path param.
+utest_exc(ResponseError, endpoint_fields, IntEndpoint, id='5', extra='ignored') # Excess query param.
 
 # Bool field from various strings.
 @utest_run
@@ -976,7 +976,7 @@ def _() -> None:
 
 @utest_run
 def _() -> None:
-  'Endpoint: JSON and path values do not interpret NUL as an empty-list marker.'
+  'Endpoint: JSON values do not interpret NUL as an empty-list marker.'
   for body, expected in (
     (b'{"tags":[]}', []),
     (b'{"tags":[""]}', ['']),
@@ -987,10 +987,59 @@ def _() -> None:
     ep = OptionalListEndpoint(req, path_params={})
     ep.prepare_for_request(req)
     utest_val(expected, fields_of(ep).tags)
-  req = _make_request()
-  ep = OptionalListEndpoint(req, path_params=dict(tags='\x00'))
-  ep.prepare_for_request(req)
-  utest_val(['\x00'], fields_of(ep).tags)
+
+
+@utest_run
+def _() -> None:
+  'Endpoint: a path param for a multi-value field is a developer error; the Router rejects the route at registration.'
+  utest_exc(TypeError, OptionalListEndpoint, _make_request(), dict(tags='a'))
+  utest_exc(TypeError("Route '/{tags}': OptionalListEndpoint.Get.tags: a path param cannot fill a multi-value field."),
+    Router, {'/{tags}': OptionalListEndpoint}, default_public=True)
+
+
+class RouteParamEndpoint(Endpoint):
+  class Get:
+    uid:int
+  def get(self, request:Request, fields:Get) -> Response:
+    return Response()
+  def delete(self, request:Request, fields:None) -> Response:
+    return Response()
+
+
+class RouteParamPartialEndpoint(Endpoint):
+  max_body_bytes = 1024
+  class Get:
+    uid:int
+  def get(self, request:Request, fields:Get) -> Response:
+    return Response()
+  class Post:
+    name:str
+  def post(self, request:Request, fields:Post) -> Response:
+    return Response()
+
+
+@utest_run
+def _() -> None:
+  'Router: every fields class of an endpoint must declare each route param.'
+  utest_exc(TypeError("Route '/users/{uid:int}': RouteParamPartialEndpoint: route param 'uid' is not a field: "
+    'RouteParamPartialEndpoint.Post does not declare it.'),
+    Router, {'/users/{uid:int}': RouteParamPartialEndpoint}, default_public=True)
+  utest_exc(TypeError(
+    "Route '/users/{uid:int}': RouteParamEndpoint: route param 'uid' is not a field: delete has no fields class."),
+    Router, {'/users/{uid:int}': RouteParamEndpoint}, default_public=True)
+  # Fixed routes, and routes whose params every fields class declares, are accepted.
+  Router({'/users': RouteParamPartialEndpoint, '/users/{id:int}': IntEndpoint}, default_public=True)
+
+
+@utest_run
+def _() -> None:
+  'Router: a function route must declare each route param as a parameter.'
+  def item(request:Request, q:str) -> Response:
+    return Response()
+  qn = item.__qualname__
+  utest_exc(TypeError(
+    f"Route '/items/{{item_id:int}}': {qn}: route param 'item_id' is not a field: {qn}.Get does not declare it."),
+    Router, {'/items/{item_id:int}': item}, default_public=True)
 
 
 @utest_run
