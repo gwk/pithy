@@ -53,8 +53,8 @@ class _FieldInfo:
   multi_type:type|None # The container class of a multi-value field: list, set or frozenset; None for a single-value field.
   converter:_Converter|None # The custom converter from the `converters` class variable, if any.
   # Whole-field conversion functions; None until lazily resolved against the transtructor.
-  convert_str:Callable[[object],object]|None # For string sources (path, query, form data): transtructs with `blank_to_none=True`.
-  convert_typed:Callable[[object],object]|None # For typed sources (JSON): transtructs with `blank_to_none=False`.
+  convert_str:Callable[[object],object]|None # For string sources (path, query, form data): uses a `blank_to_none` transtructor.
+  convert_typed:Callable[[object],object]|None # For typed sources (JSON): the empty string stays distinct from None.
 
 
 @dataclass(slots=True, frozen=True)
@@ -148,7 +148,7 @@ class Endpoint(RoutableHandler):
 
   Path, query and form data are string sources: every value is a string, so they cannot represent None directly.
   An HTML form submits the empty string for an input with no value, e.g. an unset date or number input.
-  Fields from these sources are therefore transtructed with `blank_to_none=True` (see `Transtructor`):
+  Fields from these sources are therefore converted by a transtructor with `blank_to_none` set (see `Transtructor`):
   the empty string becomes None for any type that has a None member, e.g. `start:datetime|None`,
   unless another member accepts the empty string as it is.
   Thus `str|None` receives the empty string as `''`, and is None only when the key is absent.
@@ -456,14 +456,18 @@ class Endpoint(RoutableHandler):
     Idempotent; a concurrent first-request race is benign.
     '''
     if cls._converters_resolved: return
-    transtructor = cls.__dict__.get('_transtructor') or _shared_endpoint_transtructor
+    if transtructor := cls.__dict__.get('_transtructor'):
+      str_transtructor = transtructor.derive(blank_to_none=True) # Shares the customizations of the subclass.
+    else:
+      transtructor = _shared_endpoint_transtructor
+      str_transtructor = _shared_endpoint_str_transtructor
 
     def resolve(spec:_MethodSpec, field:_FieldInfo) -> _FieldInfo:
       # Security boundary: transtruct is only ever invoked on the declared field type or converter input type,
       # never on the Endpoint/handler type. Do not "simplify" this into transtructing the whole endpoint.
       target = field.converter.input_type if field.converter else field.field_type
       try:
-        str_fn = transtructor.transtructor_for(target, blank_to_none=True)
+        str_fn = str_transtructor.transtructor_for(target)
         typed_fn = transtructor.transtructor_for(target)
       except (TypeError, TranstructorSchemaError) as e:
         desc = f'converter input type {target!r}' if field.converter else f'field type {target!r}'
@@ -576,7 +580,7 @@ class Endpoint(RoutableHandler):
     '''
     Convert and set a single field, or an entry of the remaining field for an undeclared query or body param.
     `is_str_source` is True for path, query and form data, where every value is a string.
-    Such sources transtruct with `blank_to_none=True`.
+    Such sources are converted by a transtructor with `blank_to_none` set.
     `accept_empty_list_marker` is True for query and form data, where a lone NUL value denotes the empty collection.
     '''
     field = self._fields.get(name)
@@ -831,8 +835,10 @@ def _new_endpoint_transtructor() -> Transtructor:
   return transtructor
 
 
-# Private shared transtructor used by endpoint subclasses that register no prefigure/selector customizations.
+# Private shared transtructors used by endpoint subclasses that register no prefigure/selector customizations.
+# The first serves typed sources and the second serves string sources; see `_resolve_converters`.
 _shared_endpoint_transtructor = _new_endpoint_transtructor()
+_shared_endpoint_str_transtructor = _shared_endpoint_transtructor.derive(blank_to_none=True)
 
 
 def _check_obsolete_names(cls:type[Endpoint]) -> None:

@@ -171,7 +171,11 @@ class Transtructor:
 
   `transtruct` simply calls `transtructor_for` and then invokes the transtructor function on the provided value.
 
-  Both take a `blank_to_none` flag, which is a statement about the input rather than the transtructor.
+  A transtructor instance is the conversion strategy for one kind of source, such as a CSV dialect or an API response format.
+  Its options, selectors and prefigures together describe that source. Use `derive` to obtain a transtructor
+  for a related source that shares the selectors and prefigures but differs in its options.
+
+  The `blank_to_none` flag declares how the source represents an absent value.
   It defaults to False, which is correct for typed sources (e.g. JSON, database rows, Python objects),
   where the empty string and None are distinct values.
   Pass True for string-only sources (e.g. CSV, form data, INI, environment variables), which cannot represent None directly.
@@ -180,7 +184,6 @@ class Transtructor:
   A value that is already a member of the desired union thus passes through unchanged:
   `str|None` receives the empty string as `''`, while `datetime|None` and `int|None` receive None.
   Only the empty string is treated as blank; handle dataset-specific sentinels such as 'NA' with a prefigure.
-  A prefigure or selector that calls back into the transtructor must pass the flag appropriate for the value it passes.
 
   String and bytes-like input (see `atom_types`) is never iterated to produce the elements of a desired collection type.
   For example `'ab'` is rejected for `list[str]` instead of converting to `['a', 'b']`.
@@ -237,16 +240,31 @@ class Transtructor:
   substructure, and the transtructor is the only consumer of the tree.
   '''
 
-  def __init__(self, *, strict:bool) -> None:
+  def __init__(self, *, strict:bool, blank_to_none:bool=False) -> None:
     self.strict = strict
+    self.blank_to_none = blank_to_none
     self.selectors:dict[TypeForm[Any],SelectorFn] = {}
     self.prefigures:dict[TypeForm[Any],PrefigureFn] = {}
 
 
-  def transtruct(self, desired_type:TypeForm[Desired], val:Input, *, blank_to_none:bool=False, ctx:Ctx|None=None, dbg:bool=False
-   ) -> Desired:
+  def derive(self, *, strict:bool|None=None, blank_to_none:bool|None=None) -> Transtructor:
+    '''
+    Return a new transtructor that shares the selectors and prefigures of this one.
+    Each option that is given replaces the option of this transtructor; the others are kept.
+
+    The registration tables are shared, not copied, so a selector or prefigure registered through either transtructor
+    applies to both. As for any transtructor, register everything before the first conversion.
+    '''
+    derived = Transtructor(strict=(self.strict if strict is None else strict),
+      blank_to_none=(self.blank_to_none if blank_to_none is None else blank_to_none))
+    derived.selectors = self.selectors
+    derived.prefigures = self.prefigures
+    return derived
+
+
+  def transtruct(self, desired_type:TypeForm[Desired], val:Input, *, ctx:Ctx|None=None, dbg:bool=False) -> Desired:
     try:
-      transtructor = self.transtructor_for(desired_type, blank_to_none=blank_to_none)
+      transtructor = self.transtructor_for(desired_type)
     except (TypeError, TranstructorSchemaError) as e:
       # The hint is for swapped arguments. A valid type form can also fail here, because it or a nested type is unsupported.
       if not _is_type_form_like(desired_type):
@@ -259,7 +277,7 @@ class Transtructor:
 
 
   @_cache
-  def transtructor_for(self, desired_type:TypeForm[Desired], *, blank_to_none:bool=False) -> TranstructFn[Desired]:
+  def transtructor_for(self, desired_type:TypeForm[Desired]) -> TranstructFn[Desired]:
     '''
     Return a "transtructor" function for the desired output type.
     A transtructor function takes a single argument value and returns a transformed value of the desired output type.
@@ -270,15 +288,15 @@ class Transtructor:
     This means that the transtructor instance must not be further customized after the first call to this method.
     '''
     normalized_type = normalize_type_form(desired_type)
-    if normalized_type is not desired_type: return self.transtructor_for(normalized_type, blank_to_none=blank_to_none)
+    if normalized_type is not desired_type: return self.transtructor_for(normalized_type)
 
     if self.selector_fn_for(desired_type):
-      return try_transtruct(self.transtructor_for_selector(desired_type, blank_to_none=blank_to_none), desired_type)
+      return try_transtruct(self.transtructor_for_selector(desired_type), desired_type)
 
-    return try_transtruct(self.transtructor_post_selector_for(desired_type, blank_to_none=blank_to_none), desired_type)
+    return try_transtruct(self.transtructor_post_selector_for(desired_type), desired_type)
 
 
-  def transtructor_for_selector(self, static_type:TypeForm[Desired], *, blank_to_none:bool) -> TranstructFn[Desired]:
+  def transtructor_for_selector(self, static_type:TypeForm[Desired]) -> TranstructFn[Desired]:
 
     def transtruct_with_selector(val:Input, ctx:Ctx) -> Desired:
       type_ = static_type
@@ -291,14 +309,14 @@ class Transtructor:
           break
         if not is_type_form_refinement(subtype, type_): raise TranstructorSelectorError(selector, subtype, type_)
         type_ = subtype
-      transtructor = self.transtructor_post_selector_for(type_, blank_to_none=blank_to_none)
+      transtructor = self.transtructor_post_selector_for(type_)
       return transtructor(val, ctx)
 
     return transtruct_with_selector
 
 
   @_cache
-  def transtructor_post_selector_for(self, desired_type:TypeForm[Desired], *, blank_to_none:bool) -> TranstructFn[Desired]:
+  def transtructor_post_selector_for(self, desired_type:TypeForm[Desired]) -> TranstructFn[Desired]:
     '''
     Choose a transtructor for the desired output type, but after any selector has been applied.
     This prevents infinite recursion for types whose selectors return the original type,
@@ -332,8 +350,7 @@ class Transtructor:
     origin = get_origin(desired_type)
     type_args = get_args(desired_type)
     if origin and type_args: # Generic types have an origin type and a tuple of type arguments.
-      return self.transtructor_for_generic_type(desired_type, prefigure_fn, origin=origin, type_args=type_args,
-        blank_to_none=blank_to_none)
+      return self.transtructor_for_generic_type(desired_type, prefigure_fn, origin=origin, type_args=type_args)
 
     # All remaining cases require an actual class; any other form (e.g. a bare TypeVar) is not constructible.
     if not isinstance(desired_type, type):
@@ -344,10 +361,10 @@ class Transtructor:
       init_hints = get_type_hints(init)
       init_hints.pop('return', None)
       if init_hints:
-        return self.transtructor_for_annotated_class(desired_type, prefigure_fn, init_hints, blank_to_none=blank_to_none)
+        return self.transtructor_for_annotated_class(desired_type, prefigure_fn, init_hints)
 
     if annotations := get_type_hints(desired_type): # Note: annotated NamedTuple will return hints.
-      return self.transtructor_for_annotated_class(desired_type, prefigure_fn, annotations, blank_to_none=blank_to_none)
+      return self.transtructor_for_annotated_class(desired_type, prefigure_fn, annotations)
 
     if is_type_namedtuple(desired_type):
       return self.transtructor_for_unannotated_namedtuple(desired_type, prefigure_fn)
@@ -405,14 +422,14 @@ class Transtructor:
 
 
   def transtructor_for_annotated_class(self, class_:type[Desired], prefigure_fn:PrefigureFn|None,
-   annotations:dict[str,TypeForm[Any]], *, blank_to_none:bool) -> TranstructFn[Desired]:
+   annotations:dict[str,TypeForm[Any]]) -> TranstructFn[Desired]:
 
     # Every non-ClassVar annotation is a constructible field, including underscore-prefixed names.
     # Annotate internal class-level state as ClassVar to exclude it from transtruction.
     constructor_annotations = { k:v for k, v in annotations.items()
       if k != 'return' and get_origin(v) != ClassVar }
 
-    transtructors = { k: self.transtructor_for(v, blank_to_none=blank_to_none) for k, v in constructor_annotations.items() }
+    transtructors = { k: self.transtructor_for(v) for k, v in constructor_annotations.items() }
 
     # Plain annotation-only classes (have neither __init__ nor __new__) must be constructed manually.
     is_bare = class_.__init__ is object.__init__ and class_.__new__ is object.__new__
@@ -471,7 +488,7 @@ class Transtructor:
 
 
   def transtructor_for_generic_type(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None, origin:TypeForm[Any],
-   type_args:tuple[Any,...], *, blank_to_none:bool) -> TranstructFn[Desired]:
+   type_args:tuple[Any,...]) -> TranstructFn[Desired]:
 
     # The origin type is usually a runtime type, but more generally is a TypeForm (e.g. Union, Literal).
     # The type args are usually type forms, but can also be plain values (Literal members) or Ellipsis (sequence tuples).
@@ -479,16 +496,15 @@ class Transtructor:
     # The casts to object avoid false mypy unreachable warnings:
     # mypy treats Literal and Union as special forms that cannot overlap with TypeForm.
     if cast(object, origin) is Literal:
-      return self.transtructor_for_literal_type(desired_type, prefigure_fn, type_args, blank_to_none=blank_to_none)
+      return self.transtructor_for_literal_type(desired_type, prefigure_fn, type_args)
 
     if cast(object, origin) is Union:
-      return self.transtructor_for_union_type(desired_type, prefigure_fn, frozenset(normalize_type_form(t) for t in type_args),
-        blank_to_none=blank_to_none)
+      return self.transtructor_for_union_type(desired_type, prefigure_fn, frozenset(normalize_type_form(t) for t in type_args))
 
     assert isinstance(origin, type) # All other supported origins are runtime classes.
 
     if issubclass(origin, tuple):
-      return self.transtructor_for_tuple_type(desired_type, prefigure_fn, origin, type_args, blank_to_none=blank_to_none)
+      return self.transtructor_for_tuple_type(desired_type, prefigure_fn, origin, type_args)
 
     if issubclass(origin, (dict, frozendict)):
       is_counter = issubclass(origin, Counter) # Counter is a dict subclass.
@@ -499,8 +515,8 @@ class Transtructor:
         key_type, val_type = type_args[0], int
       else:
         key_type, val_type = type_args
-      key_ctor = self.transtructor_for(key_type, blank_to_none=blank_to_none)
-      val_ctor = self.transtructor_for(val_type, blank_to_none=blank_to_none)
+      key_ctor = self.transtructor_for(key_type)
+      val_ctor = self.transtructor_for(val_type)
 
       construct:Callable[[Iterator[tuple[Any,Any]]],Any]
       if is_counter:
@@ -548,7 +564,7 @@ class Transtructor:
     if issubclass(origin, (list, set, frozenset, deque)):
       assert len(type_args) == 1
       el_type = type_args[0]
-      el_ttor = self.transtructor_for(el_type, blank_to_none=blank_to_none)
+      el_ttor = self.transtructor_for(el_type)
 
       def transtruct_collection(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
@@ -591,11 +607,11 @@ class Transtructor:
     raise TranstructorSchemaError(f'transtruction of generic type {desired_type} is not supported; origin: {origin}.')
 
 
-  def transtructor_for_tuple_type(self, type_:TypeForm[Desired], prefigure_fn:PrefigureFn|None, rtt:type, types:tuple[Any,...],
-   *, blank_to_none:bool) -> TranstructFn[Desired]:
+  def transtructor_for_tuple_type(self, type_:TypeForm[Desired], prefigure_fn:PrefigureFn|None, rtt:type, types:tuple[Any,...]
+   ) -> TranstructFn[Desired]:
 
     if len(types) == 2 and types[1] is Ellipsis:
-      el_transtructor = self.transtructor_for(types[0], blank_to_none=blank_to_none)
+      el_transtructor = self.transtructor_for(types[0])
 
       def transtruct_seq_tuple(args:Any, ctx:Ctx) -> Any:
         if prefigure_fn: args = prefigure_fn(type_, args, ctx)
@@ -604,7 +620,7 @@ class Transtructor:
       return transtruct_seq_tuple
 
     # TODO: handle sequence tuple definitions.
-    transtructors = tuple(self.transtructor_for(t, blank_to_none=blank_to_none) for t in types)
+    transtructors = tuple(self.transtructor_for(t) for t in types)
 
     def transtruct_tuple(args:Input, ctx:Ctx) -> Any: # TODO: improve type declaration to use Desired?
       if prefigure_fn: args = prefigure_fn(type_, args, ctx)
@@ -625,13 +641,13 @@ class Transtructor:
 
 
   def transtructor_for_union_type(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None,
-   types:frozenset[TypeForm[Any]], *, blank_to_none:bool) -> TranstructFn[Desired]:
+   types:frozenset[TypeForm[Any]]) -> TranstructFn[Desired]:
 
-    blank_is_none = blank_to_none and _blank_is_none(types)
+    blank_is_none = self.blank_to_none and _blank_is_none(types)
 
     if len(types) == 2 and NoneType in types:
       variant_type = next(t for t in types if t is not NoneType)
-      transtructor = self.transtructor_for(variant_type, blank_to_none=blank_to_none)
+      transtructor = self.transtructor_for(variant_type)
 
       def transtruct_optional(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
@@ -646,11 +662,11 @@ class Transtructor:
 
     if len(non_primitive_types) > 1:
       return self.transtructor_for_union_with_selector(desired_type, prefigure_fn, non_primitive_types, is_primitive_member,
-        blank_to_none=blank_to_none, blank_is_none=blank_is_none)
+        blank_is_none=blank_is_none)
 
     if len(non_primitive_types) == 1:
       non_primitive_type = next(iter(non_primitive_types)) # Get the single variant.
-      non_primitive_transtructor = self.transtructor_for(non_primitive_type, blank_to_none=blank_to_none)
+      non_primitive_transtructor = self.transtructor_for(non_primitive_type)
     else:
       non_primitive_transtructor = None
 
@@ -665,7 +681,7 @@ class Transtructor:
 
 
   def transtructor_for_union_with_selector(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None,
-   non_primitive_types:frozenset[TypeForm[Any]], is_primitive_member:Callable[[Any],bool], *, blank_to_none:bool,
+   non_primitive_types:frozenset[TypeForm[Any]], is_primitive_member:Callable[[Any],bool], *,
    blank_is_none:bool) -> TranstructFn[Desired]:
     '''
     Unions with more than one non-primitive member cannot be resolved by trying members in turn;
@@ -689,17 +705,17 @@ class Transtructor:
       # The selector must choose a member (or a subclass of a class member); in particular it must not return the union itself.
       if not (member_type in non_primitive_types or (isinstance(member_type, type) and issubclass(member_type, class_member_types))):
         raise TranstructorSelectorError(selector, member_type, sub_union)
-      transtructor = self.transtructor_for(member_type, blank_to_none=blank_to_none)
+      transtructor = self.transtructor_for(member_type)
       return transtructor(val, ctx)
 
     return transtruct_union_with_selector
 
 
   def transtructor_for_literal_type(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None,
-   literal_args:tuple[Any,...], *, blank_to_none:bool) -> TranstructFn[Desired]:
+   literal_args:tuple[Any,...]) -> TranstructFn[Desired]:
 
     # Pair each literal member with a transtructor for its type, so that soft inputs can be coerced, e.g. '1' for Literal[1].
-    member_transtructors = tuple((a, self.transtructor_for(type(a), blank_to_none=blank_to_none)) for a in literal_args)
+    member_transtructors = tuple((a, self.transtructor_for(type(a))) for a in literal_args)
 
     def transtruct_literal(val:Input, ctx:Ctx) -> Any:
       if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
@@ -858,7 +874,7 @@ def _default_factory_for(desired_type:TypeForm[Any], val_type:TypeForm[Any]) -> 
 
 def _blank_is_none(types:frozenset[TypeForm[Any]]) -> bool:
   '''
-  Whether a blank input transtructs to None for a union of `types`, given a `blank_to_none` source.
+  Whether a blank input transtructs to None for a union of `types`, for a transtructor with `blank_to_none` set.
   The union must admit None, and no other member may accept the empty string as it is,
   so that a value that is already a member of the union passes through unchanged.
   '''

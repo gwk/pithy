@@ -766,28 +766,31 @@ utest_exc(TranstructorInputError, ttor.transtruct, type[int], 'nonsense') # Not 
 # `blank_to_none=True` declares a string-only source: the empty string transtructs to None for any union with a None member,
 # unless another member accepts the empty string as it is.
 
-utest(None, ttor.transtruct, datetime|None, '', blank_to_none=True)
-utest(datetime(2026, 1, 2), ttor.transtruct, datetime|None, '2026-01-02', blank_to_none=True)
-utest(None, ttor.transtruct, date|None, '', blank_to_none=True)
-utest(None, ttor.transtruct, int|None, '', blank_to_none=True)
-utest(None, ttor.transtruct, bool|None, '', blank_to_none=True) # Takes precedence over the blank-is-False bool rule.
+blank_ttor = Transtructor(strict=False, blank_to_none=True)
+blank_shape_ttor = shape_ttor.derive(blank_to_none=True) # A derived transtructor shares the selectors of its origin.
+
+utest(None, blank_ttor.transtruct, datetime|None, '')
+utest(datetime(2026, 1, 2), blank_ttor.transtruct, datetime|None, '2026-01-02')
+utest(None, blank_ttor.transtruct, date|None, '')
+utest(None, blank_ttor.transtruct, int|None, '')
+utest(None, blank_ttor.transtruct, bool|None, '') # Takes precedence over the blank-is-False bool rule.
 # A value that is already a member of the desired union passes through unchanged.
-utest('', ttor.transtruct, str|None, '', blank_to_none=True)
-utest('', ttor.transtruct, int|str|None, '', blank_to_none=True)
-utest('', ttor.transtruct, Literal['a', '']|None, '', blank_to_none=True)
-utest('', ttor.transtruct, Any|None, '', blank_to_none=True)
-utest(None, ttor.transtruct, Literal['a']|None, '', blank_to_none=True)
-utest(None, shape_ttor.transtruct, Circle|Rect|None, '', blank_to_none=True) # The union selector path.
-utest(' ', ttor.transtruct, str|None, ' ', blank_to_none=True) # Only the empty string is blank.
+utest('', blank_ttor.transtruct, str|None, '')
+utest('', blank_ttor.transtruct, int|str|None, '')
+utest('', blank_ttor.transtruct, Literal['a', '']|None, '')
+utest('', blank_ttor.transtruct, Any|None, '')
+utest(None, blank_ttor.transtruct, Literal['a']|None, '')
+utest(None, blank_shape_ttor.transtruct, Circle|Rect|None, '') # The union selector path.
+utest(' ', blank_ttor.transtruct, str|None, ' ') # Only the empty string is blank.
 
 # Types without a None member are unaffected.
-utest('', ttor.transtruct, str, '', blank_to_none=True)
-utest('', ttor.transtruct, int|str, '', blank_to_none=True)
-utest(False, ttor.transtruct, bool, '', blank_to_none=True)
-utest_exc(TranstructorInputError, ttor.transtruct, int, '', blank_to_none=True)
-utest_exc(TranstructorInputError, ttor.transtruct, datetime, '', blank_to_none=True)
+utest('', blank_ttor.transtruct, str, '')
+utest('', blank_ttor.transtruct, int|str, '')
+utest(False, blank_ttor.transtruct, bool, '')
+utest_exc(TranstructorInputError, blank_ttor.transtruct, int, '')
+utest_exc(TranstructorInputError, blank_ttor.transtruct, datetime, '')
 
-# With `blank_to_none=False` the same transtructor keeps the empty string distinct from None.
+# A transtructor without `blank_to_none` keeps the empty string distinct from None.
 utest_exc(TranstructorInputError, ttor.transtruct, datetime|None, '')
 utest_exc(TranstructorInputError, ttor.transtruct, int|None, '')
 utest('', ttor.transtruct, str|None, '')
@@ -812,16 +815,16 @@ class SpanNT(NamedTuple):
   num:int|None
 
 
-utest([1, None, 3], ttor.transtruct, list[int|None], ['1', '', '3'], blank_to_none=True)
-utest({1, None}, ttor.transtruct, set[int|None], ['1', ''], blank_to_none=True)
-utest({'a': 1, 'b': None}, ttor.transtruct, dict[str,int|None], {'a': '1', 'b': ''}, blank_to_none=True)
-utest((1, None), ttor.transtruct, tuple[int|None,...], ['1', ''], blank_to_none=True)
-utest((None, ''), ttor.transtruct, tuple[int|None,str], ['', ''], blank_to_none=True)
-utest(Span(None, None, ''), ttor.transtruct, Span, {'start': '', 'count': '', 'label': ''}, blank_to_none=True)
-utest(Span(None, 2, 'x'), ttor.transtruct, Span, ['', '2', 'x'], blank_to_none=True) # Positional, e.g. a CSV row.
-utest(SpanNT(None, None), ttor.transtruct, SpanNT, {'start': '', 'num': ''}, blank_to_none=True)
-utest([Span(None, None, '')], ttor.transtruct, list[Span], [['', '', '']], blank_to_none=True)
-utest_val(None, ttor.transtruct(BareSpan, {'start': ''}, blank_to_none=True).start)
+utest([1, None, 3], blank_ttor.transtruct, list[int|None], ['1', '', '3'])
+utest({1, None}, blank_ttor.transtruct, set[int|None], ['1', ''])
+utest({'a': 1, 'b': None}, blank_ttor.transtruct, dict[str,int|None], {'a': '1', 'b': ''})
+utest((1, None), blank_ttor.transtruct, tuple[int|None,...], ['1', ''])
+utest((None, ''), blank_ttor.transtruct, tuple[int|None,str], ['', ''])
+utest(Span(None, None, ''), blank_ttor.transtruct, Span, {'start': '', 'count': '', 'label': ''})
+utest(Span(None, 2, 'x'), blank_ttor.transtruct, Span, ['', '2', 'x']) # Positional, e.g. a CSV row.
+utest(SpanNT(None, None), blank_ttor.transtruct, SpanNT, {'start': '', 'num': ''})
+utest([Span(None, None, '')], blank_ttor.transtruct, list[Span], [['', '', '']])
+utest_val(None, blank_ttor.transtruct(BareSpan, {'start': ''}).start)
 utest_exc(TranstructorInputError, ttor.transtruct, list[int|None], ['1', ''])
 utest_exc(TranstructorInputError, ttor.transtruct, Span, {'start': '', 'count': '', 'label': ''})
 
@@ -838,16 +841,23 @@ class Meeting(Event):
   end:date|None
 
 
-blank_selector_ttor = Transtructor(strict=False)
+blank_selector_ttor = Transtructor(strict=False, blank_to_none=True)
 
 @blank_selector_ttor.selector(Event)
 def _select_event(T:Any, val:Any, ctx:Any) -> Any:
   return Meeting
 
 
-utest(Meeting('m', None), blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''}, blank_to_none=True)
-utest([Meeting('m', None)], blank_selector_ttor.transtruct, list[Event], [{'kind': 'm', 'end': ''}], blank_to_none=True)
-utest_exc(TranstructorInputError, blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''})
+utest(Meeting('m', None), blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''})
+utest([Meeting('m', None)], blank_selector_ttor.transtruct, list[Event], [{'kind': 'm', 'end': ''}])
+utest_exc(TranstructorInputError, blank_selector_ttor.derive(blank_to_none=False).transtruct, Event, {'kind': 'm', 'end': ''})
+
+# `derive` keeps the options that are not given and shares the registration tables.
+_derived_ttor = strict_ttor.derive(blank_to_none=True)
+utest_val((True, True), (_derived_ttor.strict, _derived_ttor.blank_to_none), desc='derived options')
+utest_val((True, False), (strict_ttor.strict, strict_ttor.blank_to_none), desc='origin options are unchanged')
+utest_val(True, _derived_ttor.selectors is strict_ttor.selectors and _derived_ttor.prefigures is strict_ttor.prefigures,
+  desc='derived registration tables are shared')
 
 
 # A domain type passes a member through unchanged, including an instance of a subclass.
