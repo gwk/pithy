@@ -35,28 +35,40 @@ def _cache[**P, R](fn:Callable[P,R]) -> Callable[P,R]:
   return cache(fn) # type: ignore[return-value] # The _lru_cache_wrapper type does not parameterize over the wrapped signature.
 
 
+class _ControlledError:
+  '''
+  Mixin for conversion errors whose message and notes contain no input data.
+  Such errors are raised only by this module, so their text can be shown and propagated without the debug flag.
+  Any other exception may carry input data in its message and is reduced to its type name.
+
+  This is a mixin and not an exception base class, because the controlled errors must remain catchable
+  as TranstructorError, ValueError and TypeError respectively. Test for it with isinstance.
+  '''
+
+
+
 class TranstructorError(Exception):
 
   def __init__(self, error:Exception|str, class_:TypeForm[Any], args:Any):
-    reason = type(error).__qualname__ if isinstance(error, Exception) and not dbg_transtruct else str(error)
+    reason = str(error) if isinstance(error, (str, _ControlledError)) or dbg_transtruct else type(error).__qualname__
     message = f'{reason}; expected: {class_}; received type: {type(args).__qualname__}'
     if dbg_transtruct: message += f'; args: {_limited_repr(args, class_)}'
     super().__init__(message)
 
 
 
-class _TranstructorError(TranstructorError):
-  'An internal structural error, distinguished from errors raised by user callbacks.'
+class _TranstructorError(_ControlledError, TranstructorError):
+  'A controlled structural error, distinguished from errors raised by user callbacks.'
 
 
 
-class _TranstructValueError(ValueError):
-  'A controlled conversion error whose message and notes contain no input data.'
+class _TranstructValueError(_ControlledError, ValueError):
+  'A controlled conversion error for an unacceptable input value.'
 
 
 
-class _TranstructTypeError(TypeError):
-  'A controlled conversion error whose message and notes contain no input data.'
+class _TranstructTypeError(_ControlledError, TypeError):
+  'A controlled conversion error for an unacceptable input type.'
 
 
 
@@ -265,8 +277,8 @@ class Transtructor:
         if type(val) is class_: return val # Already the correct type. Note that this causes referential aliasing.
         if rejects_atoms and isinstance(val, atom_types): raise _els_input_error(class_, val)
         if rejects_mappings and isinstance(val, Mapping): raise _els_input_error(class_, val)
-        if checks_pairs and not hasattr(val, 'items'): val = _iter_pairs(val, class_)
-        try: return class_(val) # type: ignore[call-arg]
+        arg = _iter_pairs(val, class_) if checks_pairs and not hasattr(val, 'items') else val
+        try: return class_(arg) # type: ignore[call-arg]
         except Exception as e: raise _TranstructorError(e, class_, val) from (e if dbg_transtruct else None)
 
       return transtruct_unannotated_type
@@ -402,12 +414,16 @@ class Transtructor:
         try: items = val.items()
         except AttributeError:
           if isinstance(val, atom_types): raise _els_input_error(desired_type, val)
-          #^ Checked eagerly, because errors raised while the items are consumed are replaced by a generic one below.
+          #^ Checked eagerly so that atom input raises the same TypeError as it does for the other collection types.
           if is_counter: return origin(_transtruct_els(key_ctor, desired_type, val, ctx))
           items = _iter_pairs(val, desired_type) # Attempt to use the value as an iterable of key-value pairs.
 
         def transtruct_items() -> Iterator[tuple[Any,Any]]:
-          for idx, (k, v) in enumerate(items):
+          for idx, item in enumerate(items):
+            try: k, v = item
+            except (TypeError, ValueError) as e:
+              raise _TranstructTypeError(f'expected a key-value pair at entry {idx} of {desired_type}; received {type(item).__qualname__}'
+                ) from (e if dbg_transtruct else None)
             try: tk = key_ctor(k, ctx)
             except Exception as e:
               detail = f'note: key at entry {idx} of {desired_type}'
@@ -425,8 +441,11 @@ class Transtructor:
         try: return origin(dict(transtruct_items()) if is_counter else transtruct_items())
         #^ Counter counts the elements of a plain iterable, so it must receive the pairs as a mapping.
         except (ValueError, TypeError) as e:
-          error = _TranstructorError('failed to transtruct items', desired_type, val)
-          if not dbg_transtruct and isinstance(e, (_TranstructValueError, _TranstructTypeError)):
+          # A controlled error keeps its message and notes; any other is replaced, because its message may contain input data.
+          controlled = isinstance(e, _ControlledError)
+          reason = f'failed to transtruct items ({str(e).rstrip('.')})' if controlled else 'failed to transtruct items'
+          error = _TranstructorError(reason, desired_type, val)
+          if controlled and not dbg_transtruct:
             for note in getattr(e, '__notes__', ()): error.add_note(note)
           raise error from (e if dbg_transtruct else None)
 
@@ -767,13 +786,13 @@ def try_transtruct[D](tf:TranstructFn[D], desired_type:TypeForm[Any]) -> Transtr
   'Wrap conversion errors with structural context and opt-in, secret-redacted input summaries.'
   def _try_transtruct(v:Input, ctx:Ctx) -> D:
     try: return tf(v, ctx)
-    except (_TranstructorError, _TranstructValueError, _TranstructTypeError) as e:
-      detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
-      if dbg_transtruct:
-        detail += f'; converter: {getattr(tf, "__name__", type(tf).__qualname__)}; input: {_limited_repr(v, desired_type)}'
-      e.add_note(detail)
-      raise
     except Exception as e:
+      if isinstance(e, _ControlledError):
+        detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
+        if dbg_transtruct:
+          detail += f'; converter: {getattr(tf, "__name__", type(tf).__qualname__)}; input: {_limited_repr(v, desired_type)}'
+        e.add_note(detail)
+        raise
       if dbg_transtruct:
         e.add_note(f'note: desired: {desired_type}; input: {_limited_repr(v, desired_type)}')
         raise

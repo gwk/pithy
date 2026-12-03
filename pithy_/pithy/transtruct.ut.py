@@ -259,6 +259,24 @@ utest(['note: element 1 of list[int]', 'note: element 2 of list[list[int]]'], _l
 utest(['note: key at entry 0 of dict[str, int]'], _locus_notes, dict[str,int], {0: 1}, _utest_label='dict key note')
 utest(['note: value at entry 0 of dict[str, int]'], _locus_notes, dict[str,int], {'a': 'x'}, _utest_label='dict value note')
 
+def _failure_message(desired:Any, val:Any) -> str:
+  'Transtruct and return the message of the raised exception; transtruct is expected to fail.'
+  try: ttor.transtruct(desired, val)
+  except Exception as e: return str(e)
+  return '<no exception>'
+
+# Dict failures keep the reason of a controlled error; any other error is reduced to a generic message.
+utest('failed to transtruct items (invalid int; received type: str); expected: dict[str, int]; received type: dict',
+  _failure_message, dict[str,int], {'a': 'x'})
+utest('failed to transtruct items (expected a key-value pair at entry 1 of dict[str, int]; received tuple);'
+  ' expected: dict[str, int]; received type: list', _failure_message, dict[str,int], [('a', 1), ('b', 2, 3)])
+utest('failed to transtruct items (expected a key-value pair at entry 0 of dict[str, int]; received int);'
+  ' expected: dict[str, int]; received type: list', _failure_message, dict[str,int], [1])
+utest('failed to transtruct items; expected: dict[object, int]; received type: list', _failure_message, dict[object,int], [([], 1)],
+  _utest_label='unhashable key')
+utest("expected a key-value pair at entry 0 of <class 'dict'>; received str; expected: <class 'dict'>; received type: list",
+  _failure_message, dict, ['ab'])
+
 # Annotated class fields note the field name for mapping input, or the argument index and field name for positional input.
 utest([f"note: field 'a' of {DC1}"], _locus_notes, DC1, {'a': 'x', 'b': 'b'}, _utest_label='class mapping field note')
 utest([f"note: argument 0 (field 'a') of {DC1}"], _locus_notes, DC1, ['x', 'b'], _utest_label='class positional field note')
