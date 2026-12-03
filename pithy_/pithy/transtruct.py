@@ -116,6 +116,9 @@ class Transtructor:
   because iterating a mapping yields only its keys and silently discards the values.
   Pass the `keys()`, `values()` or `items()` view of the mapping to convert that view.
 
+  A desired `deque[T]` is constructed unbounded, because the type cannot express `maxlen`.
+  Apply the bound in the owning class, for example in `__post_init__`.
+
   Use @transtructor.selector and @transtructor.prefigure to register custom helper functions on a transtructor instance.
   Both dispatch on the desired (output) type, not on the runtime type of the input value.
   Registration is keyed by a type, and lookup walks that desired type's MRO, so a function registered on a base class
@@ -451,7 +454,7 @@ class Transtructor:
 
       return transtruct_dict
 
-    if issubclass(origin, (list, set, frozenset)):
+    if issubclass(origin, (list, set, frozenset, deque)):
       assert len(type_args) == 1
       el_type = type_args[0]
       el_ttor = self.transtructor_for(el_type, blank_to_none=blank_to_none)
@@ -1004,6 +1007,7 @@ named_types = {
   'date': date,
   'datetime': datetime,
   'defaultdict': defaultdict,
+  'deque': deque,
   'dict': dict,
   'double': float,
   'enum': str,

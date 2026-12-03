@@ -1,6 +1,6 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict, deque, namedtuple
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -146,6 +146,16 @@ utest({'a': 'b'}, ttor.transtruct, dict, [('a', 'b')])
 utest(Counter({'ab': 1}), ttor.transtruct, Counter, ['ab']) # Bare Counter takes elements, not pairs.
 utest(['a', 'b'], ttor.transtruct, list[str], ('a', 'b'))
 utest(bytearray(b'ab'), ttor.transtruct, bytearray, b'ab') # A desired atom type still constructs from atom input.
+
+# deque converts its elements like the other element collections; the result is unbounded.
+utest(deque([1, 2]), ttor.transtruct, deque[int], ['1', 2])
+utest(deque([dc1]), ttor.transtruct, deque[DC1], [[1, 'a']])
+utest(deque([1]), ttor.transtruct, deque[int], deque(['1'], maxlen=1))
+utest(None, lambda: ttor.transtruct(deque[int], deque(['1'], maxlen=1)).maxlen)
+utest_exc(TypeError, ttor.transtruct, deque[str], 'ab')
+utest_exc(TypeError, ttor.transtruct, deque[str], {'a': 1})
+utest_exc(ValueError, ttor.transtruct, deque[int], ['x'])
+utest(deque, ttor.transtruct, type, 'deque')
 
 # Mapping input is rejected for collection types that are not mappings; the views of a mapping are accepted.
 for _mapping in ({'a': 1, 'b': 2}, frozendict(a=1, b=2), Counter(a=1, b=2)):
