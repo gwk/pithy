@@ -14,7 +14,7 @@ from types import NoneType
 from typing import Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, TypeAliasType, TypeForm, TypeVar, Union
 
 from .secrets import SecretBytes, SecretStr
-from .type_utils import is_dataclass_instance, is_namedtuple, is_type_namedtuple, normalize_type_form
+from .type_utils import is_a, is_dataclass_instance, is_namedtuple, is_type_namedtuple, normalize_type_form
 
 
 _context_keywords_ = ['Annotated', 'Literal', 'TypeForm', 'blank values', 'coercion', 'csv', 'dataclasses', 'deserialization',
@@ -103,8 +103,10 @@ class Transtructor:
   It defaults to False, which is correct for typed sources (e.g. JSON, database rows, Python objects),
   where the empty string and None are distinct values.
   Pass True for string-only sources (e.g. CSV, form data, INI, environment variables), which cannot represent None directly.
-  The empty string then transtructs to None for every desired union type that has a None member, at any depth.
-  This includes `str|None`; declare plain `str` to receive empty strings.
+  The empty string then transtructs to None for every desired union type that has a None member, at any depth,
+  unless another member accepts the empty string as it is.
+  A value that is already a member of the desired union thus passes through unchanged:
+  `str|None` receives the empty string as `''`, while `datetime|None` and `int|None` receive None.
   Only the empty string is treated as blank; handle dataset-specific sentinels such as 'NA' with a prefigure.
   A prefigure or selector that calls back into the transtructor must pass the flag appropriate for the value it passes.
 
@@ -554,6 +556,8 @@ class Transtructor:
   def transtructor_for_union_type(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None,
    types:frozenset[TypeForm[Any]], *, blank_to_none:bool) -> TranstructFn[Desired]:
 
+    blank_is_none = blank_to_none and _blank_is_none(types)
+
     if len(types) == 2 and NoneType in types:
       variant_type = next(t for t in types if t is not NoneType)
       transtructor = self.transtructor_for(variant_type, blank_to_none=blank_to_none)
@@ -561,18 +565,17 @@ class Transtructor:
       def transtruct_optional(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
         if val is None: return None
-        if blank_to_none and isinstance(val, str) and not val: return None
+        if blank_is_none and isinstance(val, str) and not val: return None
         return transtructor(val, ctx)
 
       return transtruct_optional
 
     non_primitive_types = types.difference(primitive_transtructors)
     primitive_member_types = _primitive_member_types(types)
-    blank_is_none = blank_to_none and NoneType in types # The blank check must precede the primitive pass-through of a `str` member.
 
     if len(non_primitive_types) > 1:
       return self.transtructor_for_union_with_selector(desired_type, prefigure_fn, non_primitive_types, primitive_member_types,
-        blank_to_none=blank_to_none)
+        blank_to_none=blank_to_none, blank_is_none=blank_is_none)
 
     if len(non_primitive_types) == 1:
       non_primitive_type = next(iter(non_primitive_types)) # Get the single variant.
@@ -592,8 +595,8 @@ class Transtructor:
 
 
   def transtructor_for_union_with_selector(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None,
-   non_primitive_types:frozenset[TypeForm[Any]], primitive_member_types:tuple[type,...], *, blank_to_none:bool
-   ) -> TranstructFn[Desired]:
+   non_primitive_types:frozenset[TypeForm[Any]], primitive_member_types:tuple[type,...], *, blank_to_none:bool,
+   blank_is_none:bool) -> TranstructFn[Desired]:
     '''
     Unions with more than one non-primitive member cannot be resolved by trying members in turn;
     they require a selector to choose the member type from the input value.
@@ -607,7 +610,6 @@ class Transtructor:
         desired_type, non_primitive_types)
 
     class_member_types = tuple(t for t in non_primitive_types if isinstance(t, type))
-    blank_is_none = blank_to_none and NoneType in primitive_member_types
 
     def transtruct_union_with_selector(val:Input, ctx:Ctx) -> Any:
       if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
@@ -784,6 +786,15 @@ def _default_factory_for(desired_type:TypeForm[Any], val_type:TypeForm[Any]) -> 
     raise error(f'{factory.__qualname__} requires arguments: {', '.join(required)}')
   #^ Checked here so that such a class fails now and not at the first missing key.
   return factory
+
+
+def _blank_is_none(types:frozenset[TypeForm[Any]]) -> bool:
+  '''
+  Whether a blank input transtructs to None for a union of `types`, given a `blank_to_none` source.
+  The union must admit None, and no other member may accept the empty string as it is,
+  so that a value that is already a member of the union passes through unchanged.
+  '''
+  return NoneType in types and not any(is_a('', t) for t in types if t is not NoneType)
 
 
 def _primitive_member_types(types:frozenset[TypeForm[Any]]) -> tuple[type,...]:

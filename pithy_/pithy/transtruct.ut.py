@@ -762,16 +762,20 @@ utest_exc(TranstructorError, ttor.transtruct, type[int], str)
 utest_exc(ValueError, ttor.transtruct, type[int], 'nonsense') # Not a known type name.
 
 
-# `blank_to_none=True` declares a string-only source: the empty string transtructs to None for any union with a None member.
+# `blank_to_none=True` declares a string-only source: the empty string transtructs to None for any union with a None member,
+# unless another member accepts the empty string as it is.
 
 utest(None, ttor.transtruct, datetime|None, '', blank_to_none=True)
 utest(datetime(2026, 1, 2), ttor.transtruct, datetime|None, '2026-01-02', blank_to_none=True)
 utest(None, ttor.transtruct, date|None, '', blank_to_none=True)
 utest(None, ttor.transtruct, int|None, '', blank_to_none=True)
 utest(None, ttor.transtruct, bool|None, '', blank_to_none=True) # Takes precedence over the blank-is-False bool rule.
-utest(None, ttor.transtruct, str|None, '', blank_to_none=True) # Uniform rule: includes `str|None`.
-utest(None, ttor.transtruct, int|str|None, '', blank_to_none=True) # Precedes the primitive pass-through of the str member.
-utest(None, ttor.transtruct, Literal['a', '']|None, '', blank_to_none=True)
+# A value that is already a member of the desired union passes through unchanged.
+utest('', ttor.transtruct, str|None, '', blank_to_none=True)
+utest('', ttor.transtruct, int|str|None, '', blank_to_none=True)
+utest('', ttor.transtruct, Literal['a', '']|None, '', blank_to_none=True)
+utest('', ttor.transtruct, Any|None, '', blank_to_none=True)
+utest(None, ttor.transtruct, Literal['a']|None, '', blank_to_none=True)
 utest(None, shape_ttor.transtruct, Circle|Rect|None, '', blank_to_none=True) # The union selector path.
 utest(' ', ttor.transtruct, str|None, ' ', blank_to_none=True) # Only the empty string is blank.
 

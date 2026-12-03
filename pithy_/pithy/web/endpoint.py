@@ -137,8 +137,9 @@ class Endpoint(RoutableHandler):
   Path, query and form data are string sources: every value is a string, so they cannot represent None directly.
   An HTML form submits the empty string for an input with no value, e.g. an unset date or number input.
   Fields from these sources are therefore transtructed with `blank_to_none=True` (see `Transtructor`):
-  the empty string becomes None for any type that has a None member, e.g. `start:datetime|None`.
-  This includes `str|None`; declare plain `str` to receive empty strings.
+  the empty string becomes None for any type that has a None member, e.g. `start:datetime|None`,
+  unless another member accepts the empty string as it is.
+  Thus `str|None` receives the empty string as `''`, and is None only when the key is absent.
   The rule applies to nested types as well, e.g. the elements of `list[int|None]`.
   JSON bodies can represent null, so the empty string is not converted; a JSON `""` for `datetime|None` is rejected.
   For a field with a custom converter, these rules apply to the input type of the converter rather than the field type.
@@ -169,7 +170,8 @@ class Endpoint(RoutableHandler):
   Each raw value is transtructed to `I` by the rules for a declared field of that type,
   and the result is passed to the converter.
   Thus `raw:str` rejects a JSON number and receives an empty form value as `''`.
-  The blank value rules apply to the input type, not the field type: `raw:str|None` receives an empty form value as None.
+  The blank value rules apply to the input type, not the field type: `raw:int|None` receives an empty form value as None.
+  To treat blank text as absent, convert explicitly, e.g. `def nonblank(raw:str) -> str|None: return raw or None`.
   Declare `raw:Any` to receive the raw value unaltered.
 
   For a list field, the framework normalizes the list as for any other list field (see above).

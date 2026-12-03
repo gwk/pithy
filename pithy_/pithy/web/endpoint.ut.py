@@ -581,7 +581,11 @@ def _double(raw:int) -> int:
 
 
 def _parse_opt_color(raw:str|None) -> Color|None:
-  return None if raw is None else Color(raw)
+  return Color(raw) if raw else None
+
+
+def _double_opt(raw:int|None) -> int|None:
+  return None if raw is None else raw * 2
 
 
 class _ColorParser:
@@ -592,11 +596,12 @@ class _ColorParser:
 
 class TypedConverterEndpoint(Endpoint):
   max_body_bytes = 1024
-  converters = {'color': _ColorParser.parse, 'count': _double, 'opt': _parse_opt_color, 'strict_opt': _parse_color,
-    'colors': _parse_color, 'opt_colors': _parse_color}
+  converters = {'color': _ColorParser.parse, 'count': _double, 'opt_count': _double_opt, 'opt': _parse_opt_color,
+    'strict_opt': _parse_color, 'colors': _parse_color, 'opt_colors': _parse_color}
   class Post:
     color:Color|None
     count:int|None
+    opt_count:int|None
     opt:Color|None
     strict_opt:Color|None
     colors:list[Color]|None
@@ -626,7 +631,9 @@ def _() -> None:
 @utest_run
 def _() -> None:
   'Endpoint: blank values follow the converter input type, not the field type.'
-  utest({}, typed_converter_fields, 'opt=') # `str|None` input: the empty string becomes None.
+  utest({}, typed_converter_fields, 'opt_count=') # `int|None` input: the empty string becomes None.
+  utest(dict(opt_count=6), typed_converter_fields, 'opt_count=3')
+  utest({}, typed_converter_fields, 'opt=') # `str|None` input: the converter receives '' and maps it to None itself.
   utest(dict(opt=Color.blue), typed_converter_fields, 'opt=blue')
   utest({}, typed_converter_fields, '{"opt":null}', 'application/json')
   utest_exc(BadRequestError, typed_converter_fields, 'strict_opt=') # `str` input: the converter receives '' and rejects it.
@@ -2014,12 +2021,12 @@ class RequiredBlankEndpoint(Endpoint):
 
 @utest_run
 def _() -> None:
-  'Endpoint: a blank query value is None for optional fields and the empty string for a plain str field.'
+  'Endpoint: a blank query value is None for optional fields, except where str accepts the empty string as it is.'
   req = _make_request(query=dict(start='', count='', tag='', name=''))
   ep = BlankEndpoint(req, path_params={})
   ep.prepare_for_request(req)
   f = fields_of(ep)
-  utest_val((None, None, None, ''), (f.start, f.count, f.tag, f.name))
+  utest_val((None, None, '', ''), (f.start, f.count, f.tag, f.name))
 
 
 @utest_run
@@ -2033,7 +2040,7 @@ def _() -> None:
 
 
 # Blank urlencoded body values, including elements of a list of optionals.
-utest(dict(start=None, count=None, tag=None, name='', counts=[1, None]),
+utest(dict(start=None, count=None, tag='', name='', counts=[1, None]),
   endpoint_body_fields, BlankEndpoint, 'start=&count=&tag=&name=&counts=1&counts=')
 
 # A blank value for a required field is still rejected.
