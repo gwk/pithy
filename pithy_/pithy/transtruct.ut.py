@@ -202,6 +202,27 @@ for _defaultdict_type in (defaultdict[str,int|str], defaultdict[str,Literal['a']
  defaultdict[str,tuple[int,int]], defaultdict[str,defaultdict[str,int]], defaultdict[str,DC1], defaultdict[str,date]):
   utest_exc(TypeError, ttor.transtructor_for, _defaultdict_type, _utest_label=f'no default factory for {_defaultdict_type}')
 
+# A build failure hints at swapped arguments only when argument 1 does not have the shape of a type form.
+type UnsupportedAlias = defaultdict[str,int|str]
+
+@dataclass
+class DCUnsupported:
+  a:defaultdict[str,int|str]
+
+def _build_failure_notes(desired:Any, val:Any) -> list[str]:
+  try: Transtructor(strict=False).transtruct(desired, val)
+  except TypeError as e: return list(getattr(e, '__notes__', ()))
+  return ['<no exception>']
+
+_swapped_note = ['transtruct argument 1 should be the desired type.']
+utest(_swapped_note, _build_failure_notes, 1, int)
+utest(_swapped_note, _build_failure_notes, {'a': 1}, DC1)
+utest(_swapped_note, _build_failure_notes, ['a'], list[str])
+utest([], _build_failure_notes, defaultdict[str,int|str], {})
+utest([], _build_failure_notes, UnsupportedAlias, {})
+utest([], _build_failure_notes, DCUnsupported, {})
+utest([], _build_failure_notes, list[defaultdict[str,int|str]], [])
+
 # Mapping input is rejected for collection types that are not mappings; the views of a mapping are accepted.
 for _mapping in ({'a': 1, 'b': 2}, frozendict(a=1, b=2), Counter(a=1, b=2)):
   for _desired in (list[str], set[str], frozenset[str], tuple[str,...], tuple[str,str], list, tuple, set, frozenset):

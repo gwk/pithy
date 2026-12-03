@@ -11,7 +11,7 @@ from itertools import zip_longest
 from operator import or_
 from os import environ
 from types import NoneType
-from typing import Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, TypeForm, TypeVar, Union
+from typing import Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, TypeAliasType, TypeForm, TypeVar, Union
 
 from .secrets import SecretBytes, SecretStr
 from .type_utils import is_dataclass_instance, is_namedtuple, is_type_namedtuple, normalize_type_form
@@ -165,9 +165,11 @@ class Transtructor:
     try:
       transtructor = self.transtructor_for(desired_type, blank_to_none=blank_to_none)
     except TypeError as e:
-      detail = 'transtruct argument 1 should be the desired type.'
-      if dbg_transtruct: detail += f' Received: {_limited_repr(desired_type, Any)}'
-      e.add_note(detail)
+      # The hint is for swapped arguments. A valid type form can also fail here, because it or a nested type is unsupported.
+      if not _is_type_form_like(desired_type):
+        detail = 'transtruct argument 1 should be the desired type.'
+        if dbg_transtruct: detail += f' Received: {_limited_repr(desired_type, Any)}'
+        e.add_note(detail)
       raise
     if dbg: print(f'transtructor for type:{desired_type!r}: {transtructor!r}')
     return transtructor(val, ctx)
@@ -737,6 +739,11 @@ def _instantiate_bare(class_:type[Desired], annotations:dict[str,TypeForm[Any]],
       continue
     setattr(obj, name, val)
   return obj
+
+
+def _is_type_form_like(obj:Any) -> bool:
+  'Return True if `obj` has the shape of a type form: None, a class, a type alias, or a parameterized or special form.'
+  return obj is None or isinstance(obj, (type, TypeAliasType)) or get_origin(obj) is not None
 
 
 def _default_factory_for(desired_type:TypeForm[Any], val_type:TypeForm[Any]) -> Callable[[],Any]:
