@@ -179,6 +179,23 @@ utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], ['a', 'b'])
 utest_exc(TypeError, prefigure_split_ttor.transtruct, list[int], '1,2') # No prefigure is registered for `list[int]`.
 
 
+# None is a valid positional argument value; it does not end the arguments.
+@dataclass
+class DCOpt:
+  a:int|None
+  b:str = 'default'
+  c:int = 0
+
+utest(DCOpt(None, 'x', 5), ttor.transtruct, DCOpt, [None, 'x', 5])
+utest(DCOpt(1, 'default', 0), ttor.transtruct, DCOpt, [1]) # Omitted trailing arguments take their defaults.
+utest_exc(ValueError, ttor.transtruct, DCOpt, [1, None, 5]) # None is passed to the `str` field and rejected.
+utest_exc(ValueError, ttor.transtruct, DCOpt, [1, 'x', 5, 6]) # Too many arguments.
+utest((None, 'x'), ttor.transtruct, tuple[int|None,str], [None, 'x'])
+utest(('x', None), ttor.transtruct, tuple[str,int|None], ['x', None])
+utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None]) # Too few arguments.
+utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None, 'x', None]) # Too many arguments.
+
+
 # A failing element inside a container notes its locus on the exception: the zero-based index for iterables,
 # the entry index for dicts, and the field name for annotated classes.
 

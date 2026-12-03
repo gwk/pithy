@@ -347,9 +347,9 @@ class Transtructor:
       except TypeError as e:
         raise _TranstructorError('argument type is not iterable', class_, args) from (e if dbg_transtruct else None)
       typed_args:list[Any] = []
-      for idx, (arg, pair) in enumerate(zip_longest(args_it, transtructors.items())):
-        if arg is None: break
-        if pair is None:
+      for idx, (arg, pair) in enumerate(zip_longest(args_it, transtructors.items(), fillvalue=_exhausted)):
+        if arg is _exhausted: break # Fewer arguments than fields; the constructor applies defaults or reports the omission.
+        if pair is _exhausted:
           raise _TranstructValueError(f'{class_}: transtruct argument {idx} exceeds parameters: {constructor_annotations}')
         name, transtructor = pair
         try: typed_args.append(transtructor(arg, ctx))
@@ -497,10 +497,10 @@ class Transtructor:
       if prefigure_fn: args = prefigure_fn(type_, args, ctx)
 
       typed_args:list[Any] = []
-      for idx, (arg, transtructor) in enumerate(zip_longest(_iter_els(args, type_), transtructors)):
-        if arg is None:
+      for idx, (arg, transtructor) in enumerate(zip_longest(_iter_els(args, type_), transtructors, fillvalue=_exhausted)):
+        if arg is _exhausted:
           raise _TranstructValueError(f'{type_}: transtructor received too few arguments: {idx}.')
-        if transtructor is None:
+        if transtructor is _exhausted:
           raise _TranstructValueError(f'{type_}: transtructor argument {idx} exceeds number of type annotations.')
         try: typed_args.append(transtructor(arg, ctx))
         except Exception as e:
@@ -924,6 +924,10 @@ def opt_bool(val:Any) -> bool|None:
 def opt_int(val:Any) -> int|None:
   if val in (None, ''): return None
   return int(val)
+
+
+_exhausted = sentinel('_exhausted')
+# The `zip_longest` fill value for positional input. None cannot serve, because it is a valid argument value.
 
 
 atom_types:tuple[type,...] = (str, bytes, bytearray, memoryview)
