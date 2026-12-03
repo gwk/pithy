@@ -7,7 +7,7 @@ from typing import Iterable, Self
 from ...iterable import joinR
 from ...logs import logW
 from ...parse import ParseError
-from ...transtruct import TranstructorError
+from ...transtruct import TranstructorInputError
 from .. import Conn, Cursor, Row
 from ..schema import Column, Schema, Table, TableDepStructure
 from ..util import sql_quote_entity as qe, sql_quote_entity_always as qea, sql_quote_qual_entity as qqe
@@ -137,7 +137,7 @@ def parse_stored_table(name:str, sql:str, *, schema_name:str) -> Table:
   '''
   try: return Table.parse(name + '(stored)', text=sql)
   except ParseError as e: reason = f'parse error: {e.msg}'; exc:Exception = e
-  except (TranstructorError, NotImplementedError, ValueError) as e:
+  except (TranstructorInputError, NotImplementedError, ValueError) as e:
     cause:BaseException = e
     while cause.__context__ is not None and not isinstance(cause, NotImplementedError): cause = cause.__context__
     #^ Transtructor errors omit the underlying message; the original exception remains available as the context.

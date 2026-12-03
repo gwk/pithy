@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import IntEnum, StrEnum
 from traceback import format_exception
-from typing import Annotated, Any, ClassVar, Literal, NamedTuple, TypeForm
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, TypeForm, TypeVar
 
 from pithy.secrets import SecretStr
-from pithy.transtruct import Transtructor, TranstructorError
+from pithy.transtruct import (bool_for_val, EntryKey, EntryVal, Transtructor, TranstructorInputError, TranstructorSchemaError,
+  TranstructorSelectorError)
 from utest import utest, utest_exc, utest_val
 
 
@@ -19,7 +20,7 @@ ttor = Transtructor(strict=False)
 
 utest(0, ttor.transtruct, int, 0)
 utest(0, ttor.transtruct, int, 0.0)
-utest_exc(ValueError, ttor.transtruct, int, 0.9) # Fractional floats are rejected.
+utest_exc(TranstructorInputError, ttor.transtruct, int, 0.9) # Fractional floats are rejected.
 utest(0, ttor.transtruct, int, '0')
 
 utest(0.0, ttor.transtruct, float, 0.0)
@@ -27,12 +28,12 @@ utest(0.0, ttor.transtruct, float, 0)
 utest(0.0, ttor.transtruct, float, '0.0')
 
 utest('0', ttor.transtruct, str, '0')
-utest_exc(ValueError, ttor.transtruct, str, 0)
-utest_exc(ValueError, ttor.transtruct, str, 0.0)
+utest_exc(TranstructorInputError, ttor.transtruct, str, 0)
+utest_exc(TranstructorInputError, ttor.transtruct, str, 0.0)
 
 utest(1, ttor.transtruct, object, 1) # object passes any value through.
 
-# Bool conversion accepts only well-known values; unknown values raise ValueError.
+# Bool conversion accepts only well-known values; unknown values are rejected.
 utest(True, ttor.transtruct, bool, True)
 utest(False, ttor.transtruct, bool, False)
 utest(True, ttor.transtruct, bool, 'true')
@@ -44,22 +45,22 @@ utest(False, ttor.transtruct, bool, 'no')
 utest(False, ttor.transtruct, bool, '') # Empty string maps to False.
 utest(False, ttor.transtruct, bool, 0)
 utest(True, ttor.transtruct, bool, 1)
-utest_exc(ValueError, ttor.transtruct, bool, 'maybe')
-utest_exc(ValueError, ttor.transtruct, bool, 2)
-utest_exc(ValueError, ttor.transtruct, bool, 2.5)
-utest_exc(ValueError, ttor.transtruct, bool, None)
+utest_exc(TranstructorInputError, ttor.transtruct, bool, 'maybe')
+utest_exc(TranstructorInputError, ttor.transtruct, bool, 2)
+utest_exc(TranstructorInputError, ttor.transtruct, bool, 2.5)
+utest_exc(TranstructorInputError, ttor.transtruct, bool, None)
 
 # bool is rejected for int and float, although it is an int subclass.
-utest_exc(TypeError, ttor.transtruct, int, True)
-utest_exc(TypeError, ttor.transtruct, int, False)
-utest_exc(TypeError, ttor.transtruct, float, True)
-utest_exc(TypeError, ttor.transtruct, float, False)
+utest_exc(TranstructorInputError, ttor.transtruct, int, True)
+utest_exc(TranstructorInputError, ttor.transtruct, int, False)
+utest_exc(TranstructorInputError, ttor.transtruct, float, True)
+utest_exc(TranstructorInputError, ttor.transtruct, float, False)
 
 # Strings that spell booleans must not double-convert through bool into int/float.
-utest_exc(ValueError, ttor.transtruct, int, 'True')
-utest_exc(ValueError, ttor.transtruct, int, 'yes')
-utest_exc(ValueError, ttor.transtruct, float, 'True')
-utest_exc(ValueError, ttor.transtruct, float, 'yes')
+utest_exc(TranstructorInputError, ttor.transtruct, int, 'True')
+utest_exc(TranstructorInputError, ttor.transtruct, int, 'yes')
+utest_exc(TranstructorInputError, ttor.transtruct, float, 'True')
+utest_exc(TranstructorInputError, ttor.transtruct, float, 'yes')
 
 # Genuine numeric strings still convert directly.
 utest(1, ttor.transtruct, int, '1')
@@ -118,7 +119,7 @@ utest(Counter({'a':5, 'b':2}), ttor.transtruct, Counter[str], {'a':5, 'b':'2'})
 utest(Counter({1:5}), ttor.transtruct, Counter[int], frozendict({'1':5}))
 utest(Counter({'a':2, 'b':1}), ttor.transtruct, Counter[str], ['a', 'b', 'a'])
 utest(Counter({1:2}), ttor.transtruct, Counter[int], ['1', 1])
-utest_exc(TranstructorError, ttor.transtruct, Counter[str], {'a':'x'}) # Counts must convert to int.
+utest_exc(TranstructorInputError, ttor.transtruct, Counter[str], {'a':'x'}) # Counts must convert to int.
 
 utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], {'a':'1'})
 utest(frozendict({'a':1}), ttor.transtruct, frozendict[str,int], frozendict({'a':'1'}))
@@ -136,13 +137,13 @@ class DC0:
 for _atom in ('ab', b'ab', bytearray(b'ab'), memoryview(b'ab'), StrSub('ab')):
   for _desired in (list[str], list[int], set[str], frozenset[str], Counter[str], tuple[str,...], tuple[str,str], tuple[int,int],
    dict[str,str], list, tuple, set, frozenset):
-    utest_exc(TypeError, ttor.transtruct, _desired, _atom, _utest_label=f'atom input {type(_atom).__name__} for {_desired}')
+    utest_exc(TranstructorInputError, ttor.transtruct, _desired, _atom, _utest_label=f'atom input {type(_atom).__name__} for {_desired}')
 
-utest_exc(TypeError, ttor.transtruct, list[list[str]], ['ab']) # The check applies at every depth.
-utest_exc(TranstructorError, ttor.transtruct, dict[str,str], ['ab', 'cd']) # A two-character string is not a key-value pair.
+utest_exc(TranstructorInputError, ttor.transtruct, list[list[str]], ['ab']) # The check applies at every depth.
+utest_exc(TranstructorInputError, ttor.transtruct, dict[str,str], ['ab', 'cd']) # A two-character string is not a key-value pair.
 utest({'a': 'b'}, ttor.transtruct, dict[str,str], [('a', 'b')])
-utest_exc(TranstructorError, ttor.transtruct, dict, ['ab', 'cd']) # Bare dict checks pairs too.
-utest_exc(TranstructorError, ttor.transtruct, frozendict, ['ab', 'cd'])
+utest_exc(TranstructorInputError, ttor.transtruct, dict, ['ab', 'cd']) # Bare dict checks pairs too.
+utest_exc(TranstructorInputError, ttor.transtruct, frozendict, ['ab', 'cd'])
 utest({'a': 'b'}, ttor.transtruct, dict, [('a', 'b')])
 utest(Counter({'ab': 1}), ttor.transtruct, Counter, ['ab']) # Bare Counter takes elements, not pairs.
 utest(['a', 'b'], ttor.transtruct, list[str], ('a', 'b'))
@@ -153,9 +154,9 @@ utest(deque([1, 2]), ttor.transtruct, deque[int], ['1', 2])
 utest(deque([dc1]), ttor.transtruct, deque[DC1], [[1, 'a']])
 utest(deque([1]), ttor.transtruct, deque[int], deque(['1'], maxlen=1))
 utest(None, lambda: ttor.transtruct(deque[int], deque(['1'], maxlen=1)).maxlen)
-utest_exc(TypeError, ttor.transtruct, deque[str], 'ab')
-utest_exc(TypeError, ttor.transtruct, deque[str], {'a': 1})
-utest_exc(ValueError, ttor.transtruct, deque[int], ['x'])
+utest_exc(TranstructorInputError, ttor.transtruct, deque[str], 'ab')
+utest_exc(TranstructorInputError, ttor.transtruct, deque[str], {'a': 1})
+utest_exc(TranstructorInputError, ttor.transtruct, deque[int], ['x'])
 utest(deque, ttor.transtruct, type, 'deque')
 
 # defaultdict: the default factory is the class of the value type.
@@ -182,8 +183,8 @@ utest((defaultdict, NoneType, {'a': 1, 'b': None}), _defaultdict_factory, defaul
 utest((defaultdict, NoneType, {'a': 'x'}), _defaultdict_factory, defaultdict[str,int|str|None], {'a': 'x'})
 utest((defaultdict, NoneType, {'a': [1]}), _defaultdict_factory, defaultdict[str,list[int]|None], {'a': ['1']})
 utest(None, lambda: ttor.transtruct(defaultdict[str,int|None], {})['missing'])
-utest_exc(TypeError, ttor.transtruct, defaultdict[str,int], 'ab')
-utest_exc(TranstructorError, ttor.transtruct, defaultdict[str,int], {'a': 'x'})
+utest_exc(TranstructorInputError, ttor.transtruct, defaultdict[str,int], 'ab')
+utest_exc(TranstructorInputError, ttor.transtruct, defaultdict[str,int], {'a': 'x'})
 
 # The default factory is not called when the transtructor is built or when input is converted.
 class CountsInstances:
@@ -196,12 +197,12 @@ utest_val(0, CountsInstances.count, desc='default factory not called')
 class KeywordRequired:
   def __init__(self, *, a:int) -> None: self.a = a
 
-utest_exc(TypeError, ttor.transtructor_for, defaultdict[str,KeywordRequired])
+utest_exc(TranstructorSchemaError, ttor.transtructor_for, defaultdict[str,KeywordRequired])
 
 # Value types with no zero-argument class to call are rejected when the transtructor is built.
 for _defaultdict_type in (defaultdict[str,int|str], defaultdict[str,Literal['a']], defaultdict[str,Any],
  defaultdict[str,tuple[int,int]], defaultdict[str,defaultdict[str,int]], defaultdict[str,DC1], defaultdict[str,date]):
-  utest_exc(TypeError, ttor.transtructor_for, _defaultdict_type, _utest_label=f'no default factory for {_defaultdict_type}')
+  utest_exc(TranstructorSchemaError, ttor.transtructor_for, _defaultdict_type, _utest_label=f'no default factory for {_defaultdict_type}')
 
 # A build failure hints at swapped arguments only when argument 1 does not have the shape of a type form.
 type UnsupportedAlias = defaultdict[str,int|str]
@@ -212,7 +213,7 @@ class DCUnsupported:
 
 def _build_failure_notes(desired:Any, val:Any) -> list[str]:
   try: Transtructor(strict=False).transtruct(desired, val)
-  except TypeError as e: return list(getattr(e, '__notes__', ()))
+  except (TypeError, TranstructorSchemaError) as e: return list(getattr(e, '__notes__', ()))
   return ['<no exception>']
 
 _swapped_note = ['transtruct argument 1 should be the desired type.']
@@ -227,7 +228,7 @@ utest([], _build_failure_notes, list[defaultdict[str,int|str]], [])
 # Mapping input is rejected for collection types that are not mappings; the views of a mapping are accepted.
 for _mapping in ({'a': 1, 'b': 2}, frozendict(a=1, b=2), Counter(a=1, b=2)):
   for _desired in (list[str], set[str], frozenset[str], tuple[str,...], tuple[str,str], list, tuple, set, frozenset):
-    utest_exc(TypeError, ttor.transtruct, _desired, _mapping, _utest_label=f'mapping input {type(_mapping).__name__} for {_desired}')
+    utest_exc(TranstructorInputError, ttor.transtruct, _desired, _mapping, _utest_label=f'mapping input {type(_mapping).__name__} for {_desired}')
 
 utest(['a', 'b'], ttor.transtruct, list[str], {'a': 1, 'b': 2}.keys())
 utest([1, 2], ttor.transtruct, list[int], {'a': '1', 'b': 2}.values())
@@ -239,9 +240,9 @@ utest(Counter(a=2), ttor.transtruct, Counter, {'a': 2})
 
 # For struct-like desired types, atom input is a single positional argument.
 utest(DC0('ab'), ttor.transtruct, DC0, 'ab')
-utest_exc(TypeError, ttor.transtruct, DC0, StrSub('ab')) # The str field rejects a str subclass instance.
+utest_exc(TranstructorInputError, ttor.transtruct, DC0, StrSub('ab')) # The str field rejects a str subclass instance.
 utest(NTU0('ab'), ttor.transtruct, NTU0, 'ab')
-utest_exc(TranstructorError, ttor.transtruct, NTU1, 'ab')
+utest_exc(TranstructorInputError, ttor.transtruct, NTU1, 'ab')
 
 # A prefigure registered for a generic collection type reshapes its input; the exact generic alias is the key.
 # This is the explicit way to convert atom input.
@@ -253,7 +254,7 @@ def _prefigure_split(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
 
 utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], 'a,b')
 utest(['a', 'b'], prefigure_split_ttor.transtruct, list[str], ['a', 'b'])
-utest_exc(TypeError, prefigure_split_ttor.transtruct, list[int], '1,2') # No prefigure is registered for `list[int]`.
+utest_exc(TranstructorInputError, prefigure_split_ttor.transtruct, list[int], '1,2') # No prefigure is registered for `list[int]`.
 
 
 # None is a valid positional argument value; it does not end the arguments.
@@ -265,12 +266,12 @@ class DCOpt:
 
 utest(DCOpt(None, 'x', 5), ttor.transtruct, DCOpt, [None, 'x', 5])
 utest(DCOpt(1, 'default', 0), ttor.transtruct, DCOpt, [1]) # Omitted trailing arguments take their defaults.
-utest_exc(ValueError, ttor.transtruct, DCOpt, [1, None, 5]) # None is passed to the `str` field and rejected.
-utest_exc(ValueError, ttor.transtruct, DCOpt, [1, 'x', 5, 6]) # Too many arguments.
+utest_exc(TranstructorInputError, ttor.transtruct, DCOpt, [1, None, 5]) # None is passed to the `str` field and rejected.
+utest_exc(TranstructorInputError, ttor.transtruct, DCOpt, [1, 'x', 5, 6]) # Too many arguments.
 utest((None, 'x'), ttor.transtruct, tuple[int|None,str], [None, 'x'])
 utest(('x', None), ttor.transtruct, tuple[str,int|None], ['x', None])
-utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None]) # Too few arguments.
-utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None, 'x', None]) # Too many arguments.
+utest_exc(TranstructorInputError, ttor.transtruct, tuple[int|None,str], [None]) # Too few arguments.
+utest_exc(TranstructorInputError, ttor.transtruct, tuple[int|None,str], [None, 'x', None]) # Too many arguments.
 
 
 # A prefigure can be registered for a union form.
@@ -342,17 +343,14 @@ def _failure_message(desired:Any, val:Any) -> str:
   except Exception as e: return str(e)
   return '<no exception>'
 
-# Dict failures keep the reason of a controlled error; any other error is reduced to a generic message.
-utest('failed to transtruct items (invalid int; received type: str); expected: dict[str, int]; received type: dict',
-  _failure_message, dict[str,int], {'a': 'x'})
-utest('failed to transtruct items (expected a key-value pair at entry 1 of dict[str, int]; received tuple);'
-  ' expected: dict[str, int]; received type: list', _failure_message, dict[str,int], [('a', 1), ('b', 2, 3)])
-utest('failed to transtruct items (expected a key-value pair at entry 0 of dict[str, int]; received int);'
-  ' expected: dict[str, int]; received type: list', _failure_message, dict[str,int], [1])
-utest('failed to transtruct items; expected: dict[object, int]; received type: list', _failure_message, dict[object,int], [([], 1)],
-  _utest_label='unhashable key')
-utest("expected a key-value pair at entry 0 of <class 'dict'>; received str; expected: <class 'dict'>; received type: list",
-  _failure_message, dict, ['ab'])
+# A dict entry failure propagates unchanged; a failure of the dict constructor itself is reduced to its class name.
+utest("invalid int; expected: <class 'int'>; received type: str", _failure_message, dict[str,int], {'a': 'x'})
+utest('expected a key-value pair at entry 1; expected: dict[str, int]; received type: tuple',
+  _failure_message, dict[str,int], [('a', 1), ('b', 2, 3)])
+utest('expected a key-value pair at entry 0; expected: dict[str, int]; received type: int', _failure_message, dict[str,int], [1])
+utest('conversion raised TypeError; expected: dict[object, int]; received type: list', _failure_message, dict[object,int],
+  [([], 1)], _utest_label='unhashable key')
+utest("expected a key-value pair at entry 0; expected: <class 'dict'>; received type: str", _failure_message, dict, ['ab'])
 
 # Annotated class fields note the field name for mapping input, or the argument index and field name for positional input.
 utest([f"note: field 'a' of {DC1}"], _locus_notes, DC1, {'a': 'x', 'b': 'b'}, _utest_label='class mapping field note')
@@ -435,20 +433,20 @@ public_error_ttor = Transtructor(strict=False)
 @public_error_ttor.prefigure(RejectInput)
 def _reject_public_error(desired:Any, val:Any, ctx:Any) -> Any:
   try: raise ValueError(val)
-  except ValueError as e: raise TranstructorError(str(val), desired, val) from e
+  except ValueError as e: raise TranstructorInputError(str(val), desired, val) from e
 
 
 utest_val(False, private_input in _failure_text(RejectInput, private_input, public_error_ttor),
   desc='public callback error and chain suppressed')
-utest_exc(TranstructorError, ttor.transtruct, dict[str,int], {'key': private_input})
+utest_exc(TranstructorInputError, ttor.transtruct, dict[str,int], {'key': private_input})
 
 utest(0, ttor.transtruct, int|str|None, 0)
 utest('0', ttor.transtruct, int|str|None, '0')
 utest(None, ttor.transtruct, int|str|None, None)
 
 # Union members are validated: a primitive value must be exactly of a primitive member class to pass through.
-utest_exc(TranstructorError, ttor.transtruct, int|str|None, 0.5)
-utest_exc(TranstructorError, ttor.transtruct, int|str|None, True) # bool is an int subclass, but not an int member.
+utest_exc(TranstructorInputError, ttor.transtruct, int|str|None, 0.5)
+utest_exc(TranstructorInputError, ttor.transtruct, int|str|None, True) # bool is an int subclass, but not an int member.
 utest(True, ttor.transtruct, bool|str, True)
 utest(True, ttor.transtruct, Any|None, True) # Any accepts every value.
 
@@ -497,18 +495,18 @@ utest(_bare_annotated(1, 2), ttor.transtruct, BareAnnotated, {'x': 1, 'y': '2'})
 utest(_bare_annotated(1, 2, 'hi'), ttor.transtruct, BareAnnotated, {'x': 1, 'y': 2, 'note': 'hi'})
 utest(_bare_annotated(1, 2), ttor.transtruct, BareAnnotated, [1, 2]) # Positional sequence fills annotations in order.
 
-# A missing key with no class-level default raises TranstructorError.
-utest_exc(TranstructorError, ttor.transtruct, BareAnnotated, {'x': 1})
+# A missing key with no class-level default raises TranstructorInputError.
+utest_exc(TranstructorInputError, ttor.transtruct, BareAnnotated, {'x': 1})
 
 
-# Strict mode: unrecognized keys in mapping input raise TranstructorError; lax mode ignores them.
+# Strict mode: unrecognized keys in mapping input raise TranstructorInputError; lax mode ignores them.
 
 strict_ttor = Transtructor(strict=True)
 
 utest(DC1(1, 'a'), ttor.transtruct, DC1, {'a': 1, 'b': 'a', 'extra': 0}) # Lax: extra key is ignored.
-utest_exc(TranstructorError, strict_ttor.transtruct, DC1, {'a': 1, 'b': 'a', 'extra': 0})
-utest_exc(TranstructorError, strict_ttor.transtruct, NT1, {'a': 1, 'b': 'a', 'extra': 0})
-utest_exc(TranstructorError, strict_ttor.transtruct, BareAnnotated, {'x': 1, 'y': 2, 'extra': 0})
+utest_exc(TranstructorInputError, strict_ttor.transtruct, DC1, {'a': 1, 'b': 'a', 'extra': 0})
+utest_exc(TranstructorInputError, strict_ttor.transtruct, NT1, {'a': 1, 'b': 'a', 'extra': 0})
+utest_exc(TranstructorInputError, strict_ttor.transtruct, BareAnnotated, {'x': 1, 'y': 2, 'extra': 0})
 
 # Strict mode still accepts exactly matching keys.
 utest(DC1(1, 'a'), strict_ttor.transtruct, DC1, {'a': 1, 'b': 'a'})
@@ -587,7 +585,7 @@ def _bare_class_var(x:int) -> BareClassVar:
   return b
 
 utest(_bare_class_var(1), ttor.transtruct, BareClassVar, {'x': 1, '_registry': {'a': 1}}) # Lax: ClassVar key is ignored.
-utest_exc(TranstructorError, strict_ttor.transtruct, BareClassVar, {'x': 1, '_registry': {'a': 1}})
+utest_exc(TranstructorInputError, strict_ttor.transtruct, BareClassVar, {'x': 1, '_registry': {'a': 1}})
 utest({}, lambda: BareClassVar._registry) # The class-level value is untouched.
 
 
@@ -604,13 +602,13 @@ utest(time(12, 30), ttor.transtruct, time, time(12, 30))
 # A datetime is truncated to a pure date (datetime is a date subclass).
 utest(date(2026, 12, 31), ttor.transtruct, date, datetime(2026, 12, 31, 12, 30))
 
-# Unparseable strings raise ValueError.
-utest_exc(ValueError, ttor.transtruct, date, 'not-a-date')
+# Unparseable strings are rejected.
+utest_exc(TranstructorInputError, ttor.transtruct, date, 'not-a-date')
 
-# Non-string, non-temporal inputs raise ValueError rather than a bare fromisoformat TypeError.
-utest_exc(ValueError, ttor.transtruct, date, 123)
-utest_exc(ValueError, ttor.transtruct, datetime, 123)
-utest_exc(ValueError, ttor.transtruct, time, 123)
+# Non-string, non-temporal inputs are rejected before reaching fromisoformat.
+utest_exc(TranstructorInputError, ttor.transtruct, date, 123)
+utest_exc(TranstructorInputError, ttor.transtruct, datetime, 123)
+utest_exc(TranstructorInputError, ttor.transtruct, time, 123)
 
 # Scalars compose inside collections and optionals.
 utest([date(2026, 12, 30), date(2026, 12, 31)], ttor.transtruct, list[date], ['2026-12-30', '2026-12-31'])
@@ -637,17 +635,17 @@ utest([date(2026, 12, 30), date(2026, 12, 31)], prefigure_date_ttor.transtruct, 
 
 # Literal: exact members match directly; other inputs are coerced to a member type and must then match a member value.
 utest('n', ttor.transtruct, Literal['n', 's'], 'n')
-utest_exc(TranstructorError, ttor.transtruct, Literal['n', 's'], 'x')
+utest_exc(TranstructorInputError, ttor.transtruct, Literal['n', 's'], 'x')
 utest(1, ttor.transtruct, Literal[1, 2], 1)
 utest(1, ttor.transtruct, Literal[1, 2], '1')
-utest_exc(TranstructorError, ttor.transtruct, Literal[1, 2], '3')
+utest_exc(TranstructorInputError, ttor.transtruct, Literal[1, 2], '3')
 utest(True, ttor.transtruct, Literal[True], 'true')
-utest_exc(TranstructorError, ttor.transtruct, Literal[1, 2], True) # Per PEP 586 True is not a member of Literal[1].
+utest_exc(TranstructorInputError, ttor.transtruct, Literal[1, 2], True) # Per PEP 586 True is not a member of Literal[1].
 utest(None, ttor.transtruct, Literal['n', None], None) # None is permitted in Literal.
 
 # None is shorthand for NoneType.
 utest(None, ttor.transtruct, None, None)
-utest_exc(ValueError, ttor.transtruct, None, 0)
+utest_exc(TranstructorInputError, ttor.transtruct, None, 0)
 
 # Annotated delegates to the underlying type.
 utest(1, ttor.transtruct, Annotated[int, 'meta'], '1')
@@ -659,7 +657,7 @@ type AnnotatedInt = Annotated[int, 'meta']
 type OptDirection = Direction|None
 
 utest('n', ttor.transtruct, Direction, 'n')
-utest_exc(TranstructorError, ttor.transtruct, Direction, 'x')
+utest_exc(TranstructorInputError, ttor.transtruct, Direction, 'x')
 utest([1, 2], ttor.transtruct, IntList, ['1', 2])
 utest(1, ttor.transtruct, AnnotatedInt, '1')
 utest('n', ttor.transtruct, OptDirection, 'n')
@@ -673,7 +671,7 @@ utest(None, ttor.transtruct, Literal['n', 's']|None, None)
 # A Literal member of a union validates values that do not match a primitive member.
 utest(5, ttor.transtruct, Literal['n', 's']|int, 5)
 utest('n', ttor.transtruct, Literal['n', 's']|int, 'n')
-utest_exc(TranstructorError, ttor.transtruct, Literal['n', 's']|int, 'x')
+utest_exc(TranstructorInputError, ttor.transtruct, Literal['n', 's']|int, 'x')
 
 
 @dataclass
@@ -682,7 +680,7 @@ class Move:
   dist:int
 
 utest(Move('n', 2), ttor.transtruct, Move, {'direction': 'n', 'dist': '2'}) # Alias field type resolves through the annotation.
-utest_exc(TranstructorError, ttor.transtruct, Move, {'direction': 'x', 'dist': '2'})
+utest_exc(TranstructorInputError, ttor.transtruct, Move, {'direction': 'x', 'dist': '2'})
 
 
 # Unions with more than one non-primitive member require a selector, keyed on the union of the non-primitive members.
@@ -716,17 +714,17 @@ utest('name', shape_ttor.transtruct, Circle|Rect|str, 'name')
 utest(Rect(1.0, 2.0), shape_ttor.transtruct, Circle|Rect|str, {'w': 1, 'h': 2})
 
 # Without a registered selector, a union with multiple non-primitive members fails at transtructor construction.
-utest_exc(TranstructorError, ttor.transtruct, Circle|Rect, {'radius': 1})
+utest_exc(TranstructorSchemaError, ttor.transtruct, Circle|Rect, {'radius': 1})
 
-# A selector that returns a non-member raises for each offending value.
+# A selector that returns a non-member raises a schema error for each offending value, not an input error.
 bad_shape_ttor = Transtructor(strict=False)
 
 @bad_shape_ttor.selector(Circle|Rect)
 def _select_bad(T:Any, val:Any, ctx:Any) -> Any:
   return str
 
-utest_exc(TranstructorError, bad_shape_ttor.transtruct, Circle|Rect, {'radius': 1}) # Via the selector refinement path.
-utest_exc(TranstructorError, bad_shape_ttor.transtruct, Circle|Rect|None, {'radius': 1}) # Via the union residue path.
+utest_exc(TranstructorSelectorError, bad_shape_ttor.transtruct, Circle|Rect, {'radius': 1}) # Via the selector refinement path.
+utest_exc(TranstructorSelectorError, bad_shape_ttor.transtruct, Circle|Rect|None, {'radius': 1}) # Via the union residue path.
 
 
 # Callable type forms: callable values pass through unaltered; non-callable values are rejected.
@@ -736,9 +734,9 @@ def _double(n:int) -> int: return n * 2
 utest(_double, ttor.transtruct, Callable[[int],int], _double)
 utest(len, ttor.transtruct, Callable[[Any],int], len)
 utest(int, ttor.transtruct, Callable[[Any],int], int) # A class is callable.
-utest_exc(TranstructorError, ttor.transtruct, Callable[[int],int], 'double')
-utest_exc(TranstructorError, ttor.transtruct, Callable[[int],int], 42)
-utest_exc(TranstructorError, ttor.transtruct, Callable[[int],int], {'n': 1})
+utest_exc(TranstructorInputError, ttor.transtruct, Callable[[int],int], 'double')
+utest_exc(TranstructorInputError, ttor.transtruct, Callable[[int],int], 42)
+utest_exc(TranstructorInputError, ttor.transtruct, Callable[[int],int], {'n': 1})
 
 
 # A callable field of a class is validated like any other field, so soft input cannot fill it with a non-callable.
@@ -750,7 +748,7 @@ class Hook:
 
 
 utest(Hook('h', _double), ttor.transtruct, Hook, {'name': 'h', 'fn': _double})
-utest_exc(TranstructorError, ttor.transtruct, Hook, {'name': 'h', 'fn': 'pwn'})
+utest_exc(TranstructorInputError, ttor.transtruct, Hook, {'name': 'h', 'fn': 'pwn'})
 
 
 # `type[T]` converts a type name like bare `type`, then requires the result to be a subclass of T.
@@ -760,9 +758,9 @@ utest(int, ttor.transtruct, type[int], 'int')
 utest(bool, ttor.transtruct, type[int], 'bool') # bool is an int subclass.
 utest(int, ttor.transtruct, type[int], int) # A class value passes through the name lookup.
 utest(str, ttor.transtruct, type[Any], 'str') # An Any bound is not checked.
-utest_exc(TranstructorError, ttor.transtruct, type[int], 'str') # Not a subclass of int.
-utest_exc(TranstructorError, ttor.transtruct, type[int], str)
-utest_exc(ValueError, ttor.transtruct, type[int], 'nonsense') # Not a known type name.
+utest_exc(TranstructorInputError, ttor.transtruct, type[int], 'str') # Not a subclass of int.
+utest_exc(TranstructorInputError, ttor.transtruct, type[int], str)
+utest_exc(TranstructorInputError, ttor.transtruct, type[int], 'nonsense') # Not a known type name.
 
 
 # `blank_to_none=True` declares a string-only source: the empty string transtructs to None for any union with a None member,
@@ -786,15 +784,15 @@ utest(' ', ttor.transtruct, str|None, ' ', blank_to_none=True) # Only the empty 
 utest('', ttor.transtruct, str, '', blank_to_none=True)
 utest('', ttor.transtruct, int|str, '', blank_to_none=True)
 utest(False, ttor.transtruct, bool, '', blank_to_none=True)
-utest_exc(ValueError, ttor.transtruct, int, '', blank_to_none=True)
-utest_exc(ValueError, ttor.transtruct, datetime, '', blank_to_none=True)
+utest_exc(TranstructorInputError, ttor.transtruct, int, '', blank_to_none=True)
+utest_exc(TranstructorInputError, ttor.transtruct, datetime, '', blank_to_none=True)
 
 # With `blank_to_none=False` the same transtructor keeps the empty string distinct from None.
-utest_exc(ValueError, ttor.transtruct, datetime|None, '')
-utest_exc(ValueError, ttor.transtruct, int|None, '')
+utest_exc(TranstructorInputError, ttor.transtruct, datetime|None, '')
+utest_exc(TranstructorInputError, ttor.transtruct, int|None, '')
 utest('', ttor.transtruct, str|None, '')
 utest('', ttor.transtruct, int|str|None, '')
-utest_exc(ValueError, shape_ttor.transtruct, Circle|Rect|None, '')
+utest_exc(TranstructorInputError, shape_ttor.transtruct, Circle|Rect|None, '')
 
 # The flag reaches optionals nested in every container kind.
 
@@ -824,8 +822,8 @@ utest(Span(None, 2, 'x'), ttor.transtruct, Span, ['', '2', 'x'], blank_to_none=T
 utest(SpanNT(None, None), ttor.transtruct, SpanNT, {'start': '', 'num': ''}, blank_to_none=True)
 utest([Span(None, None, '')], ttor.transtruct, list[Span], [['', '', '']], blank_to_none=True)
 utest_val(None, ttor.transtruct(BareSpan, {'start': ''}, blank_to_none=True).start)
-utest_exc(ValueError, ttor.transtruct, list[int|None], ['1', ''])
-utest_exc(ValueError, ttor.transtruct, Span, {'start': '', 'count': '', 'label': ''})
+utest_exc(TranstructorInputError, ttor.transtruct, list[int|None], ['1', ''])
+utest_exc(TranstructorInputError, ttor.transtruct, Span, {'start': '', 'count': '', 'label': ''})
 
 
 # The flag reaches types constructed via a class selector, which resolves its transtructor at call time.
@@ -849,7 +847,7 @@ def _select_event(T:Any, val:Any, ctx:Any) -> Any:
 
 utest(Meeting('m', None), blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''}, blank_to_none=True)
 utest([Meeting('m', None)], blank_selector_ttor.transtruct, list[Event], [{'kind': 'm', 'end': ''}], blank_to_none=True)
-utest_exc(ValueError, blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''})
+utest_exc(TranstructorInputError, blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''})
 
 
 # A domain type passes a member through unchanged, including an instance of a subclass.
@@ -928,11 +926,10 @@ for _sub_desired, _sub_input in (
   (date, DateSub(2026, 1, 2)), (datetime, DatetimeSub(2026, 1, 2)), (date, DatetimeSub(2026, 1, 2)),
   (datetime, StrSub('2026-01-02')), (int|None, Level.low), (list[int], [Level.low]),
 ):
-  utest_exc(TypeError, ttor.transtruct, _sub_desired, _sub_input)
+  utest_exc(TranstructorInputError, ttor.transtruct, _sub_desired, _sub_input)
 
-# A union reports a value outside its members, and a mapping reports its failed items, as structural errors.
-utest_exc(TranstructorError, ttor.transtruct, int|str, Mode.on)
-utest_exc(TranstructorError, ttor.transtruct, dict[str,int], {Mode.on: 1})
+utest_exc(TranstructorInputError, ttor.transtruct, int|str, Mode.on)
+utest_exc(TranstructorInputError, ttor.transtruct, dict[str,int], {Mode.on: 1})
 
 # Exact values pass through as the same object.
 _exact_cases:list[tuple[TypeForm[Any],Any]] = [(int, 3), (float, 1.5), (str, 'a'), (bytes, b'a'), (date, date(2026, 1, 2)),
@@ -942,3 +939,113 @@ for _exact_desired, _exact_input in _exact_cases:
 
 utest(date(2026, 1, 2), ttor.transtruct, date, datetime(2026, 1, 2, 3, 4)) # A datetime is truncated to a date.
 utest(3.0, ttor.transtruct, float, 3) # An int converts to a float.
+
+
+# Every input failure raises TranstructorInputError, whatever the desired type and the shape of the input.
+
+@dataclass
+class Positive:
+  x:int
+  def __post_init__(self) -> None:
+    if self.x < 0: raise ValueError(f'negative: {self.x}')
+
+@dataclass
+class Positives:
+  items:list[Positive]
+  by_name:dict[str,Positive]
+
+
+def _failure(desired:Any, val:Any, transtructor:Transtructor=ttor) -> TranstructorInputError:
+  'Transtruct and return the raised input error; transtruct is expected to fail.'
+  try: transtructor.transtruct(desired, val)
+  except TranstructorInputError as e: return e
+  raise AssertionError('Expected conversion to fail.')
+
+
+def _failure_facts(desired:Any, val:Any, transtructor:Transtructor=ttor) -> tuple[Any,...]:
+  e = _failure(desired, val, transtructor)
+  return (e.path, e.reason, e.desired_type, e.received_type, e.cause_type)
+
+
+# The structured fields describe the point of failure; the path leads to it from the outermost desired type.
+utest(((), 'invalid int', int, str, ValueError), _failure_facts, int, 'x')
+utest(((), 'invalid int', int, NoneType, TypeError), _failure_facts, int, None)
+utest(((), 'input type is not accepted', int, bool, None), _failure_facts, int, True)
+utest(((1,), 'invalid int', int, str, ValueError), _failure_facts, list[int], ['0', 'x'])
+utest(((0, 1), 'input type is not accepted', str, int, None), _failure_facts, list[tuple[int,str]], [(0, 1)])
+utest(((EntryKey(0),), 'input type is not accepted', str, int, None), _failure_facts, dict[str,int], {0: 1})
+utest(((EntryVal(1),), 'invalid int', int, str, ValueError), _failure_facts, dict[str,int], {'a': 1, 'b': 'x'})
+utest((('items', 1, 'x'), 'invalid int', int, str, ValueError), _failure_facts, Positives,
+  {'items': [{'x': 1}, {'x': 'a'}], 'by_name': {}})
+utest((('by_name', EntryVal(0), 'x'), 'invalid int', int, str, ValueError), _failure_facts, Positives,
+  {'items': [], 'by_name': {'k': ['a']}}, _utest_label='positional field step is the field name')
+
+# A constructor failure is the same error for mapping and positional input; only the class of the original is kept.
+utest(((), 'constructor raised ValueError', Positive, dict, ValueError), _failure_facts, Positive, {'x': -1})
+utest(((), 'constructor raised ValueError', Positive, list, ValueError), _failure_facts, Positive, [-1])
+utest(((), 'constructor raised TypeError', Positive, dict, TypeError), _failure_facts, Positive, {})
+utest((('items', 0), 'constructor raised ValueError', Positive, dict, ValueError), _failure_facts, Positives,
+  {'items': [{'x': -1}], 'by_name': {}})
+
+# The notes of a nested failure survive every container kind, including dict.
+utest(["note: field 'x' of " + str(Positive), 'note: value at entry 0 of dict[str, __main__.Positive]',
+  "note: field 'by_name' of " + str(Positives)], _locus_notes, Positives, {'items': [], 'by_name': {'k': {'x': 'a'}}})
+
+# Callback exceptions are replaced; the original is suppressed but remains the context, as `from None` leaves it.
+utest(((), 'conversion raised ValueError', RejectInput, str, ValueError), _failure_facts, RejectInput, private_input, callback_ttor)
+utest(((), 'conversion raised ValueError', RejectInput, str, ValueError), _failure_facts, RejectInput, private_input, selector_ttor)
+utest_val(None, _failure(RejectInput, private_input, callback_ttor).__cause__, desc='callback exception is not the cause')
+utest_val(True, _failure(RejectInput, private_input, callback_ttor).__suppress_context__, desc='callback exception is suppressed')
+utest(ValueError, lambda: type(_failure(RejectInput, private_input, callback_ttor).__context__))
+
+# An input error that a callback constructs is replaced like any other callback exception.
+utest(((), 'conversion raised TranstructorInputError', RejectInput, str, TranstructorInputError),
+  _failure_facts, RejectInput, private_input, public_error_ttor)
+
+# An input error from a nested transtruct call inside a callback passes through with its notes and path.
+nested_call_ttor = Transtructor(strict=False)
+
+@dataclass
+class Wrapper:
+  inner:list[int]
+
+@nested_call_ttor.prefigure(Wrapper)
+def _prefigure_wrapper(desired:Any, val:Any, ctx:Any) -> Any:
+  return {'inner': ttor.transtruct(list[int], val)}
+
+utest(((0,), 'invalid int', int, str, ValueError), _failure_facts, Wrapper, ['x'], nested_call_ttor)
+
+
+# A schema error is never reported as an input error, even when the transtructor is built during a conversion.
+
+@dataclass
+class Animal:
+  name:str
+
+@dataclass
+class Unbuildable(Animal):
+  tags:defaultdict[str,int|str] # No default factory can be inferred.
+
+late_schema_ttor = Transtructor(strict=False)
+
+@late_schema_ttor.selector(Animal)
+def _select_unbuildable(T:Any, val:Any, ctx:Any) -> Any:
+  return Unbuildable
+
+utest_exc(TranstructorSchemaError, late_schema_ttor.transtruct, Animal, {'name': 'a', 'tags': {}})
+utest_exc(TranstructorSchemaError, late_schema_ttor.transtruct, list[Animal], [{'name': 'a', 'tags': {}}])
+utest_exc(TranstructorSchemaError, late_schema_ttor.transtruct, dict[str,Animal], {'k': {'name': 'a', 'tags': {}}})
+utest_exc(TranstructorSchemaError, ttor.transtruct, list[TypeVar('T')], []) # type: ignore[misc]
+
+def _selector_error_facts(desired:Any, val:Any) -> tuple[Any,...]:
+  try: bad_shape_ttor.transtruct(desired, val)
+  except TranstructorSelectorError as e: return (e.selector, e.returned_type, e.declared_type)
+  raise AssertionError('Expected a selector error.')
+
+utest((_select_bad, str, Circle|Rect), _selector_error_facts, Circle|Rect, {'radius': 1})
+utest((_select_bad, str, Circle|Rect), _selector_error_facts, list[Circle|Rect|None], [{'radius': 1}])
+
+
+# `bool_for_val` is a standalone helper and raises ValueError.
+utest(True, bool_for_val, 'yes')
+utest_exc(ValueError, bool_for_val, 'maybe')

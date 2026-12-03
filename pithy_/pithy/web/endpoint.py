@@ -9,7 +9,8 @@ from inspect import (get_annotations, isasyncgenfunction, iscoroutinefunction, i
 from typing import Any, cast, ClassVar, Concatenate, get_args, get_origin, Literal, TypeForm, Union
 
 from ..default import Default
-from ..transtruct import _limited_repr, dbg_transtruct, PrefigureFn, SelectorFn, TranstructFn, Transtructor, TranstructorError
+from ..transtruct import (_limited_repr, dbg_transtruct, PrefigureFn, SelectorFn, TranstructFn, Transtructor,
+  TranstructorInputError, TranstructorSchemaError)
 from ..type_utils import NoneType, nonopt_type, normalize_type_form, req_type
 from .auth import declare_access, declared_access
 from .errors import BadRequestError, MethodNotAllowedError
@@ -464,7 +465,7 @@ class Endpoint(RoutableHandler):
       try:
         str_fn = transtructor.transtructor_for(target, blank_to_none=True)
         typed_fn = transtructor.transtructor_for(target)
-      except (TypeError, TranstructorError) as e:
+      except (TypeError, TranstructorSchemaError) as e:
         desc = f'converter input type {target!r}' if field.converter else f'field type {target!r}'
         raise TypeError(f'{cls.__qualname__}.{spec.fields_class.__name__}.{field.name}: '
           f'no converter is available for {desc}.') from e
@@ -619,7 +620,9 @@ class Endpoint(RoutableHandler):
       # Only a multi-value field accepts that, so that the shape of a value never depends on how many were submitted.
       raise BadRequestError(f'Multiple values for {label}.')
     try: converted_value = convert(raw)
-    except (ValueError, TypeError, TranstructorError) as e:
+    except (ValueError, TranstructorInputError) as e:
+      #^ ValueError is for custom converters, which the endpoint calls directly. Transtruct raises only its input error;
+      # a TranstructorSchemaError deliberately propagates as a server error.
       detail = f'Invalid value for {label}.'
       if dbg_transtruct: detail += f' Input: {_limited_repr(raw, field.field_type)}.'
       raise BadRequestError(detail) from (e if dbg_transtruct else None)

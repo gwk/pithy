@@ -6,7 +6,7 @@ from sys import argv
 from traceback import format_exception
 
 from pithy.secrets import SecretBytes, SecretStr
-from pithy.transtruct import dbg_transtruct, Transtructor
+from pithy.transtruct import dbg_transtruct, Transtructor, TranstructorInputError
 from pithy.web.endpoint import Endpoint
 from pithy.web.request import Request
 from pithy.web.response import Response
@@ -36,6 +36,7 @@ for desired, val in ((Payload, payload), (Payload, [secret, blob, private]),
   (dict[str,int], {private: private}), (Payload, {private: 1})):
   try: ttor.transtruct(desired, val)
   except Exception as e:
+    assert type(e) is TranstructorInputError, e # The debug flag changes the detail of an error but not its class.
     text = ''.join(format_exception(e))
     assert (private in text) is expected, text
     assert secret not in text and blob.decode() not in text, text
@@ -52,6 +53,8 @@ class Reject:
 
 try: ttor.transtruct(Reject, private)
 except Exception as e:
+  assert type(e) is TranstructorInputError, e
+  assert e.cause_type is TypeError
   text = ''.join(format_exception(e))
   assert ('constructor detail: ' + private in text) is expected, text
   assert (e.__cause__ is not None) is expected

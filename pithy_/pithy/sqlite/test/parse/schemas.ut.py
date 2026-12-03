@@ -5,7 +5,7 @@ from datetime import date as Date, datetime as DateTime, time as Time
 from pithy.io import outL, outM
 from pithy.sqlite.parse import Source, sql_parser
 from pithy.sqlite.schema import Column, Index, Schema, Table
-from pithy.transtruct import TranstructorError
+from pithy.transtruct import TranstructorInputError
 
 
 s1 = Schema('s1',
@@ -90,7 +90,7 @@ def test_schema_parse(table:Table) -> None:
 
   try:
     parsed_table = Table.parse(table.name, sql)
-  except TranstructorError as e:
+  except TranstructorInputError as e:
     print('\nSQL:', *[f'{n:02}| {line}' for n, line in enumerate(sql_lines, 1)], sep='\n')
     outM('\nAST', ast, color=True)
     raise e
