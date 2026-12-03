@@ -119,6 +119,11 @@ class Transtructor:
   because iterating a mapping yields only its keys and silently discards the values.
   Pass the `keys()`, `values()` or `items()` view of the mapping to convert that view.
 
+  A desired standard collection class (see `standard_collection_types`) always produces an instance of exactly that class.
+  The input is rebuilt from its elements even when it is an instance of a subclass, so e.g. an OrderedDict input
+  for `dict[str,int]` produces a dict. Any other desired class is a domain type, whose subclasses express polymorphism:
+  an instance of the class or of a subclass passes through unchanged, which aliases the input.
+
   A desired `deque[T]` is constructed unbounded, because the type cannot express `maxlen`.
   Apply the bound in the owning class, for example in `__post_init__`.
 
@@ -284,11 +289,14 @@ class Transtructor:
       rejects_mappings = rejects_atoms and not issubclass(class_, (dict, frozendict))
       checks_pairs = class_ in (dict, frozendict)
       #^ Exact classes only, because a subclass constructor can give its iterable argument another meaning, as Counter does.
+      is_standard = class_ in standard_collection_types
 
       def transtruct_unannotated_type(val:Input, ctx:Ctx) -> Desired:
         if prefigure_fn: val = prefigure_fn(class_, val, ctx)
 
-        if type(val) is class_: return val # Already the correct type. Note that this causes referential aliasing.
+        # A member passes through unchanged. Note that this causes referential aliasing.
+        # A standard collection class is exact: a subclass instance is rebuilt as the declared class.
+        if type(val) is class_ or (not is_standard and isinstance(val, class_)): return val
         if rejects_atoms and isinstance(val, atom_types): raise _els_input_error(class_, val)
         if rejects_mappings and isinstance(val, Mapping): raise _els_input_error(class_, val)
         arg = _iter_pairs(val, class_) if checks_pairs and not hasattr(val, 'items') else val
@@ -304,7 +312,7 @@ class Transtructor:
       def transtruct_unannotated_namedtuple(args:Any, ctx:Ctx) -> Desired:
         if prefigure_fn: args = prefigure_fn(class_, args, ctx)
 
-        if type(args) is class_: return args
+        if isinstance(args, class_): return args # A member, including a subclass instance, passes through unchanged.
 
         try:
           if is_dataclass_instance(args): return class_(**dataclass_asdict(args))
@@ -341,7 +349,8 @@ class Transtructor:
     def transtruct_annotated_class(args:Any, ctx:Ctx) -> Desired:
       if prefigure_fn: args = prefigure_fn(class_, args, ctx)
 
-      if type(args) is class_: return args # Already the correct type. Note that this causes referential aliasing.
+      if isinstance(args, class_): return args
+      #^ A member, including a subclass instance, passes through unchanged. Note that this causes referential aliasing.
 
       if is_type_namedtuple(type(args)): args = args._asdict()
       elif is_dataclass_instance(args): args = dataclass_asdict(args)
@@ -1045,6 +1054,14 @@ An input of one of these types is never iterated to produce the elements of a de
 
 
 _collection_bases:tuple[type,...] = (list, tuple, set, frozenset, dict, frozendict, deque)
+
+standard_collection_types:frozenset[type] = frozenset(
+  (Counter, defaultdict, deque, dict, frozendict, frozenset, list, set, tuple))
+'''
+The standard collection classes. A value transtructed to one of these is an instance of exactly the declared class:
+a subclass instance is rebuilt from its elements. Any other class is a domain type,
+for which a subclass instance is a member that passes through unchanged.
+'''
 # Bare (unparameterized) desired classes deriving from these construct by iterating their argument.
 
 

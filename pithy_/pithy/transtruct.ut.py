@@ -1,6 +1,6 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
-from collections import Counter, defaultdict, deque, namedtuple
+from collections import Counter, defaultdict, deque, namedtuple, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -847,3 +847,55 @@ def _select_event(T:Any, val:Any, ctx:Any) -> Any:
 utest(Meeting('m', None), blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''}, blank_to_none=True)
 utest([Meeting('m', None)], blank_selector_ttor.transtruct, list[Event], [{'kind': 'm', 'end': ''}], blank_to_none=True)
 utest_exc(ValueError, blank_selector_ttor.transtruct, Event, {'kind': 'm', 'end': ''})
+
+
+# A domain type passes a member through unchanged, including an instance of a subclass.
+
+@dataclass(frozen=True)
+class Point2:
+  x:int
+  y:int
+
+@dataclass(frozen=True)
+class Point3(Point2):
+  z:int
+
+class Pair(NamedTuple):
+  a:int
+  b:int
+
+class LabeledPair(Pair):
+  def label(self) -> str: return f'{self.a}-{self.b}'
+
+class Plain:
+  pass
+
+class PlainSub(Plain):
+  pass
+
+_p3 = Point3(1, 2, 3)
+_lp = LabeledPair(1, 2)
+_ps = PlainSub()
+for _ttor in (Transtructor(strict=False), Transtructor(strict=True)):
+  utest_val(True, _ttor.transtruct(Point2, _p3) is _p3, desc='dataclass subclass instance passes through')
+  utest_val(True, _ttor.transtruct(Point2|None, _p3) is _p3, desc='optional dataclass subclass instance passes through')
+  utest_val(True, _ttor.transtruct(list[Point2], [_p3])[0] is _p3, desc='dataclass subclass element passes through')
+  utest_val(True, _ttor.transtruct(Pair, _lp) is _lp, desc='NamedTuple subclass instance passes through')
+  utest_val(True, _ttor.transtruct(Plain, _ps) is _ps, desc='unannotated class subclass instance passes through')
+
+
+# A standard collection class always produces exactly that class; a subclass instance is rebuilt from its elements.
+
+class ListSub(list): pass
+
+for _std_desired, _std_input, _std_expected in (
+  (list, ListSub([1]), [1]),
+  (list[int], ListSub([1]), [1]),
+  (dict[str,int], OrderedDict(a=1), {'a': 1}),
+  (dict[str,int], defaultdict(int, a=1), {'a': 1}),
+  (dict[str,int], Counter(a=1), {'a': 1}),
+  (tuple[int,int], Pair(1, 2), (1, 2)),
+):
+  _std_result = ttor.transtruct(_std_desired, _std_input)
+  utest_val(_std_expected, _std_result, desc=f'{_std_desired} from {type(_std_input).__name__}')
+  utest(type(_std_expected), type, _std_result)
