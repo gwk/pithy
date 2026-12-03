@@ -157,6 +157,51 @@ utest_exc(TypeError, ttor.transtruct, deque[str], {'a': 1})
 utest_exc(ValueError, ttor.transtruct, deque[int], ['x'])
 utest(deque, ttor.transtruct, type, 'deque')
 
+# defaultdict: the default factory is the class of the value type.
+@dataclass
+class DCDefaults:
+  a:int = 0
+
+def _defaultdict_factory(desired:Any, val:Any) -> Any:
+  result = ttor.transtruct(desired, val)
+  return (type(result), result.default_factory, dict(result))
+
+utest((defaultdict, int, {'a': 1}), _defaultdict_factory, defaultdict[str,int], {'a': '1'})
+utest((defaultdict, list, {'a': ['x']}), _defaultdict_factory, defaultdict[str,list[str]], {'a': ['x']})
+utest((defaultdict, set, {'a': {1}}), _defaultdict_factory, defaultdict[str,set[int]], [('a', ['1'])])
+utest((defaultdict, tuple, {'a': (1,)}), _defaultdict_factory, defaultdict[str,tuple[int,...]], {'a': ['1']})
+utest((defaultdict, DCDefaults, {'a': DCDefaults(1)}), _defaultdict_factory, defaultdict[str,DCDefaults], {'a': {'a': 1}})
+utest((defaultdict, int, {'a': 1}), _defaultdict_factory, defaultdict[str,int], defaultdict(str, {'a': 1}),
+  _utest_label='input default factory is ignored')
+utest([], lambda: ttor.transtruct(defaultdict[str,list[str]], {})['missing'])
+
+# A union value type with a None member defaults to None.
+NoneType = type(None)
+utest((defaultdict, NoneType, {'a': 1, 'b': None}), _defaultdict_factory, defaultdict[str,int|None], {'a': '1', 'b': None})
+utest((defaultdict, NoneType, {'a': 'x'}), _defaultdict_factory, defaultdict[str,int|str|None], {'a': 'x'})
+utest((defaultdict, NoneType, {'a': [1]}), _defaultdict_factory, defaultdict[str,list[int]|None], {'a': ['1']})
+utest(None, lambda: ttor.transtruct(defaultdict[str,int|None], {})['missing'])
+utest_exc(TypeError, ttor.transtruct, defaultdict[str,int], 'ab')
+utest_exc(TranstructorError, ttor.transtruct, defaultdict[str,int], {'a': 'x'})
+
+# The default factory is not called when the transtructor is built or when input is converted.
+class CountsInstances:
+  count:ClassVar[int] = 0
+  def __init__(self) -> None: CountsInstances.count += 1
+
+utest((defaultdict, CountsInstances, {}), _defaultdict_factory, defaultdict[str,CountsInstances], {})
+utest_val(0, CountsInstances.count, desc='default factory not called')
+
+class KeywordRequired:
+  def __init__(self, *, a:int) -> None: self.a = a
+
+utest_exc(TypeError, ttor.transtructor_for, defaultdict[str,KeywordRequired])
+
+# Value types with no zero-argument class to call are rejected when the transtructor is built.
+for _defaultdict_type in (defaultdict[str,int|str], defaultdict[str,Literal['a']], defaultdict[str,Any],
+ defaultdict[str,tuple[int,int]], defaultdict[str,defaultdict[str,int]], defaultdict[str,DC1], defaultdict[str,date]):
+  utest_exc(TypeError, ttor.transtructor_for, _defaultdict_type, _utest_label=f'no default factory for {_defaultdict_type}')
+
 # Mapping input is rejected for collection types that are not mappings; the views of a mapping are accepted.
 for _mapping in ({'a': 1, 'b': 2}, frozendict(a=1, b=2), Counter(a=1, b=2)):
   for _desired in (list[str], set[str], frozenset[str], tuple[str,...], tuple[str,str], list, tuple, set, frozenset):

@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict as dataclass_asdict
 from datetime import date, datetime, time
 from functools import cache, reduce
+from inspect import Parameter, signature
 from itertools import zip_longest
 from operator import or_
 from os import environ
@@ -118,6 +119,12 @@ class Transtructor:
 
   A desired `deque[T]` is constructed unbounded, because the type cannot express `maxlen`.
   Apply the bound in the owning class, for example in `__post_init__`.
+
+  A desired `defaultdict[K,V]` takes the class of `V` as its default factory, so `defaultdict[str,list[str]]`
+  constructs `defaultdict(list)`. A union value type with a None member, such as `int|None`, defaults to None.
+  The default factory of a defaultdict input is ignored.
+  A value type with no zero-argument class to call, such as `int|str`, is rejected when the transtructor is built.
+  See `_default_factory_for` for the exact rules.
 
   Use @transtructor.selector and @transtructor.prefigure to register custom helper functions on a transtructor instance.
   Both dispatch on the desired (output) type, not on the runtime type of the input value.
@@ -411,6 +418,16 @@ class Transtructor:
       key_ctor = self.transtructor_for(key_type, blank_to_none=blank_to_none)
       val_ctor = self.transtructor_for(val_type, blank_to_none=blank_to_none)
 
+      construct:Callable[[Iterator[tuple[Any,Any]]],Any]
+      if is_counter:
+        construct = lambda items: origin(dict(items))
+        #^ Counter counts the elements of a plain iterable, so it must receive the pairs as a mapping.
+      elif issubclass(origin, defaultdict):
+        default_factory = _default_factory_for(desired_type, val_type)
+        construct = lambda items: origin(default_factory, items)
+      else:
+        construct = origin
+
       def transtruct_dict(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
 
@@ -441,8 +458,7 @@ class Transtructor:
               raise
             yield tk, tv
 
-        try: return origin(dict(transtruct_items()) if is_counter else transtruct_items())
-        #^ Counter counts the elements of a plain iterable, so it must receive the pairs as a mapping.
+        try: return construct(transtruct_items())
         except (ValueError, TypeError) as e:
           # A controlled error keeps its message and notes; any other is replaced, because its message may contain input data.
           controlled = isinstance(e, _ControlledError)
@@ -721,6 +737,46 @@ def _instantiate_bare(class_:type[Desired], annotations:dict[str,TypeForm[Any]],
       continue
     setattr(obj, name, val)
   return obj
+
+
+def _default_factory_for(desired_type:TypeForm[Any], val_type:TypeForm[Any]) -> Callable[[],Any]:
+  '''
+  Return the default factory for a desired defaultdict type, inferred from its value type.
+  The factory is the class of the value type: its origin if it is parameterized, otherwise the type itself.
+  Calling the factory therefore produces the empty value of that class, e.g. `0` for `int` and `[]` for `list[str]`.
+  A union with a None member is the exception: its factory is NoneType, so the default is None.
+  None is the one member that a union designates as its absent value; no other union has an unambiguous default.
+
+  Raise TypeError if the value type has no suitable class. The rejected cases are:
+  * forms that are not classes, such as unions without a None member, Literal and Any;
+  * fixed-length tuples such as `tuple[int,int]`, because the empty tuple does not satisfy them;
+  * defaultdict types, because the nested default factory is not inferred;
+  * classes whose constructor signature has a required parameter.
+
+  The factory is never called here, because a constructor can have side effects.
+  A class with no introspectable signature is accepted; in practice these are builtin types that take no required arguments.
+  '''
+  def error(reason:str) -> TypeError:
+    return TypeError(f'cannot infer a default factory for {desired_type}: {reason}.')
+
+  val_type = normalize_type_form(val_type)
+  factory = get_origin(val_type) or val_type
+  if cast(object, factory) is Union and NoneType in get_args(val_type): return NoneType
+  if cast(object, factory) is Union or factory is Any or not isinstance(factory, type):
+    raise error(f'value type {val_type} is not a class')
+  if issubclass(factory, tuple):
+    type_args = get_args(val_type)
+    if type_args and not (len(type_args) == 2 and type_args[1] is Ellipsis):
+      raise error(f'the empty tuple does not satisfy value type {val_type}')
+  if issubclass(factory, defaultdict):
+    raise error(f'value type {val_type} is itself a defaultdict')
+  try: params = signature(factory).parameters.values()
+  except (TypeError, ValueError): return factory
+  required = [p.name for p in params if p.default is Parameter.empty and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
+  if required:
+    raise error(f'{factory.__qualname__} requires arguments: {', '.join(required)}')
+  #^ Checked here so that such a class fails now and not at the first missing key.
+  return factory
 
 
 def _primitive_member_types(types:frozenset[TypeForm[Any]]) -> tuple[type,...]:
