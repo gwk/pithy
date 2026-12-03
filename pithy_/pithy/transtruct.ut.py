@@ -196,6 +196,20 @@ utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None]) # Too few ar
 utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None, 'x', None]) # Too many arguments.
 
 
+# A selector registered for a generic collection type is found; the exact generic alias is the key.
+alias_selector_ttor = Transtructor(strict=False)
+alias_selector_calls:list[Any] = []
+
+@alias_selector_ttor.selector(list[str])
+def _select_list_str(T:Any, val:Any, ctx:Any) -> Any:
+  alias_selector_calls.append(T)
+  return T
+
+utest(['a'], alias_selector_ttor.transtruct, list[str], ['a'])
+utest([1], alias_selector_ttor.transtruct, list[int], ['1'])
+utest_val([list[str]], alias_selector_calls, desc='selector called only for list[str]')
+
+
 # A failing element inside a container notes its locus on the exception: the zero-based index for iterables,
 # the entry index for dicts, and the field name for annotated classes.
 

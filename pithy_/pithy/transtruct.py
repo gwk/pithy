@@ -647,11 +647,13 @@ class Transtructor:
     Returns the selector function for the given desired type form, or None if no selector function is registered.
     This method uses the MRO of the desired type to find base class implementations, so a selector registered on a
     base class applies to its subclasses. Non-class forms such as unions have no MRO and are matched exactly.
+    The exact form is tried first, so a selector registered for `list[str]` takes precedence over one registered for `list`.
 
     This method is cached per Transtructor instance because it is called repeatedly by the `transtruct_with_selector`
     closure.
     '''
-    mro = getattr(datatype, '__mro__', (datatype,))
+    mro = (datatype, *getattr(datatype, '__mro__', ()))
+    #^ A generic alias forwards `__mro__` to its origin class, so the alias itself must be tried explicitly.
     for t in mro:
       try: return self.selectors[t]
       except KeyError: pass
