@@ -196,6 +196,18 @@ utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None]) # Too few ar
 utest_exc(ValueError, ttor.transtruct, tuple[int|None,str], [None, 'x', None]) # Too many arguments.
 
 
+# A prefigure can be registered for a union form.
+prefigure_union_ttor = Transtructor(strict=False)
+
+@prefigure_union_ttor.prefigure(int|None)
+def _prefigure_na(cls:TypeForm[Any], val:Any, ctx:Any) -> Any:
+  return None if val == 'NA' else val
+
+utest(None, prefigure_union_ttor.transtruct, int|None, 'NA')
+utest(1, prefigure_union_ttor.transtruct, int|None, '1')
+utest([None, 1], prefigure_union_ttor.transtruct, list[int|None], ['NA', '1'])
+
+
 # A selector registered for a generic collection type is found; the exact generic alias is the key.
 alias_selector_ttor = Transtructor(strict=False)
 alias_selector_calls:list[Any] = []

@@ -626,14 +626,17 @@ class Transtructor:
     return selector_decorator
 
 
-  def prefigure(self, datatype:type) -> Callable[[PrefigureFn],PrefigureFn]:
+  def prefigure(self, datatype:TypeForm[Any]) -> Callable[[PrefigureFn],PrefigureFn]:
     '''
-    Function decorator that registers a prefigure function for the given desired (output) type.
+    A function decorator that registers a prefigure function for the given desired (output) type form.
     Dispatch is on the desired type, not the input value: the prefigure is applied whenever a value is
     transtructed to `datatype` or one of its subclasses (lookup walks the desired type's MRO).
     The decorated function is called with the desired type, the raw input value, and the context, and returns input
     reshaped for the constructor (for example, a dict of keyword arguments).
     This is the method by which transtructors can handle misshapen or otherwise raw data.
+
+    `datatype` may also be a non-class form such as a generic alias, union or Literal form. These forms are matched exactly.
+    A prefigure registered for a primitive type such as `int` or `str` is never applied.
     '''
     def prefigure_decorator(fn:PrefigureFn) -> PrefigureFn:
         self.prefigures[datatype] = fn
