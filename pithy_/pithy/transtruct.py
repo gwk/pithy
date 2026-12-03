@@ -121,7 +121,10 @@ class Transtructor:
 
   A desired standard collection class (see `standard_collection_types`) always produces an instance of exactly that class.
   The input is rebuilt from its elements even when it is an instance of a subclass, so e.g. an OrderedDict input
-  for `dict[str,int]` produces a dict. Any other desired class is a domain type, whose subclasses express polymorphism:
+  for `dict[str,int]` produces a dict. A desired standard scalar type (see `standard_scalar_types`) likewise produces
+  exactly that class, but an input that is an instance of a strict subclass of a standard scalar type is rejected,
+  because converting it could call overridden methods.
+  Any other desired class is a domain type, whose subclasses express polymorphism:
   an instance of the class or of a subclass passes through unchanged, which aliases the input.
 
   A desired `deque[T]` is constructed unbounded, because the type cannot express `maxlen`.
@@ -149,7 +152,8 @@ class Transtructor:
   A selector may be registered for union forms, which have no MRO and are matched exactly.
   Unions are order-insensitive so `Circle|Rect` and `Rect|Circle` are the same key.
   Unions with more than one non-primitive member require such a selector.
-  Values matching a primitive member pass through, and all other values are dispatched to the member chosen by the selector.
+  Values of exactly a primitive member class pass through,
+  and all other values are dispatched to the member chosen by the selector.
   The lookup key is the union of just the non-primitive members,
   so a selector registered for `Circle|Rect` also serves `Circle|Rect|None` and `Circle|Rect|str`.
 
@@ -580,10 +584,10 @@ class Transtructor:
       return transtruct_optional
 
     non_primitive_types = types.difference(primitive_transtructors)
-    primitive_member_types = _primitive_member_types(types)
+    is_primitive_member = _primitive_member_test(types)
 
     if len(non_primitive_types) > 1:
-      return self.transtructor_for_union_with_selector(desired_type, prefigure_fn, non_primitive_types, primitive_member_types,
+      return self.transtructor_for_union_with_selector(desired_type, prefigure_fn, non_primitive_types, is_primitive_member,
         blank_to_none=blank_to_none, blank_is_none=blank_is_none)
 
     if len(non_primitive_types) == 1:
@@ -595,7 +599,7 @@ class Transtructor:
     def transtruct_union(val:Input, ctx:Ctx) -> Any:
       if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
       if blank_is_none and isinstance(val, str) and not val: return None
-      if isinstance(val, primitive_member_types): return val
+      if is_primitive_member(val): return val
       if non_primitive_transtructor is not None: return non_primitive_transtructor(val, ctx)
       type_names = ', '.join(sorted(t.__name__ if isinstance(t, type) else str(t) for t in types))
       raise _TranstructorError(f'expected value for type in {{{type_names}}}; received {type(val)!r}', desired_type, val)
@@ -604,7 +608,7 @@ class Transtructor:
 
 
   def transtructor_for_union_with_selector(self, desired_type:TypeForm[Desired], prefigure_fn:PrefigureFn|None,
-   non_primitive_types:frozenset[TypeForm[Any]], primitive_member_types:tuple[type,...], *, blank_to_none:bool,
+   non_primitive_types:frozenset[TypeForm[Any]], is_primitive_member:Callable[[Any],bool], *, blank_to_none:bool,
    blank_is_none:bool) -> TranstructFn[Desired]:
     '''
     Unions with more than one non-primitive member cannot be resolved by trying members in turn;
@@ -623,7 +627,7 @@ class Transtructor:
     def transtruct_union_with_selector(val:Input, ctx:Ctx) -> Any:
       if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
       if blank_is_none and isinstance(val, str) and not val: return None
-      if isinstance(val, primitive_member_types): return val
+      if is_primitive_member(val): return val
       member_type = normalize_type_form(selector(sub_union, val, ctx))
       # The selector must choose a member (or a subclass of a class member); in particular it must not return the union itself.
       if not (member_type in non_primitive_types or (isinstance(member_type, type) and issubclass(member_type, class_member_types))):
@@ -806,19 +810,15 @@ def _blank_is_none(types:frozenset[TypeForm[Any]]) -> bool:
   return NoneType in types and not any(is_a('', t) for t in types if t is not NoneType)
 
 
-def _primitive_member_types(types:frozenset[TypeForm[Any]]) -> tuple[type,...]:
+def _primitive_member_test(types:frozenset[TypeForm[Any]]) -> Callable[[Any],bool]:
   '''
-  Return the runtime classes for the primitive members of a union, for use with isinstance.
-  Values matching a primitive member pass through unaltered; an Any member becomes object (accepts everything).
+  Return a predicate for the values that pass through a union unaltered as members of its primitive members.
+  A value must be of exactly a primitive member class, so that e.g. True is not a member of `int|str`;
+  see `standard_scalar_types`. An Any or object member accepts every value.
   '''
-  member_types:list[type] = []
-  for t in types:
-    if t not in primitive_transtructors: continue
-    if t is Any: member_types.append(object)
-    else:
-      assert isinstance(t, type) # Every primitive_transtructors key other than Any is a runtime class.
-      member_types.append(t)
-  return tuple(member_types)
+  if Any in types or object in types: return lambda val: True
+  member_classes = frozenset(t for t in types if t in primitive_transtructors)
+  return lambda val: type(val) in member_classes
 
 
 def _transtruct_els(el_ttor:TranstructFn[Any], container_type:TypeForm[Any], els:Input, ctx:Ctx) -> Iterator[Any]:
@@ -960,23 +960,31 @@ def _parse_scalar[D](parse:Callable[[Any],D], v:Input, desired_type:type[D]) -> 
 
 
 def transtruct_bool(v:Input, ctx:Ctx) -> bool:
+  _reject_standard_subclass(v, bool)
   try: return bool_vals[v]
   except (KeyError, TypeError) as e:
     raise _TranstructValueError(f'Expected bool; received {type(v).__qualname__}.') from (e if dbg_transtruct else None)
 
 
 def transtruct_bytes(v:Input, ctx:Ctx) -> bytes:
-  if isinstance(v, bytes): return v
+  if type(v) is bytes: return v
+  _reject_standard_subclass(v, bytes)
   raise _TranstructValueError(f'Expected bytes; received {type(v).__qualname__}.')
 
 
 def transtruct_int(v:Input, ctx:Ctx) -> int:
-  if isinstance(v, float) and not v.is_integer():
+  if type(v) is int: return v
+  _reject_standard_subclass(v, int)
+  if type(v) is bool: raise _TranstructTypeError('Expected int; received bool.')
+  if type(v) is float and not v.is_integer():
     raise _TranstructValueError('Expected int; received non-integral float.')
   return _parse_scalar(int, v, int)
 
 
 def transtruct_float(v:Input, ctx:Ctx) -> float:
+  if type(v) is float: return v
+  _reject_standard_subclass(v, float)
+  if type(v) is bool: raise _TranstructTypeError('Expected float; received bool.')
   return _parse_scalar(float, v, float)
 
 
@@ -990,32 +998,46 @@ def transtruct_object(v:Input, ctx:Ctx) -> object:
 
 
 def transtruct_str(v:Input, ctx:Ctx) -> str:
-  if isinstance(v, str): return v
+  if type(v) is str: return v
+  _reject_standard_subclass(v, str)
   raise _TranstructValueError(f'Expected str; received {type(v).__qualname__}.')
 
 
 def transtruct_date(v:Input, ctx:Ctx) -> date:
-  if isinstance(v, datetime): return v.date() # datetime is a date subclass; truncate to a pure date.
-  if isinstance(v, date): return v
-  if isinstance(v, str): return _parse_scalar(date.fromisoformat, v, date)
+  if type(v) is date: return v
+  if type(v) is datetime: return v.date() # Truncate to a pure date.
+  _reject_standard_subclass(v, date)
+  if type(v) is str: return _parse_scalar(date.fromisoformat, v, date)
   raise _TranstructValueError(f'Expected date; received {type(v).__qualname__}.')
 
 
 def transtruct_datetime(v:Input, ctx:Ctx) -> datetime:
-  if isinstance(v, datetime): return v
-  if isinstance(v, str): return _parse_scalar(datetime.fromisoformat, v, datetime)
+  if type(v) is datetime: return v
+  _reject_standard_subclass(v, datetime)
+  if type(v) is str: return _parse_scalar(datetime.fromisoformat, v, datetime)
   raise _TranstructValueError(f'Expected datetime; received {type(v).__qualname__}.')
 
 
 def transtruct_time(v:Input, ctx:Ctx) -> time:
-  if isinstance(v, time): return v
-  if isinstance(v, str): return _parse_scalar(time.fromisoformat, v, time)
+  if type(v) is time: return v
+  _reject_standard_subclass(v, time)
+  if type(v) is str: return _parse_scalar(time.fromisoformat, v, time)
   raise _TranstructValueError(f'Expected time; received {type(v).__qualname__}.')
+
+
+def _reject_standard_subclass(v:Input, desired_type:type) -> None:
+  '''
+  Raise a controlled TypeError if `v` is an instance of a strict subclass of a standard scalar type.
+  Such a value carries behavior that the declared type does not promise, and converting it could call overridden methods.
+  '''
+  if type(v) not in standard_scalar_types and isinstance(v, standard_scalar_classes):
+    raise _TranstructTypeError(f'Expected {desired_type.__qualname__}; received {type(v).__qualname__}, '
+      'a subclass of a standard scalar type.')
 
 
 def transtruct_type(v:Any, ctx:Ctx) -> type:
   if isinstance(v, type): return v
-  if isinstance(v, str):
+  if type(v) is str:
     try: return named_types[v.lower()]
     except KeyError: pass
   raise _TranstructValueError(f'Expected type name (str); received {type(v).__qualname__}.')
@@ -1081,6 +1103,16 @@ primitive_transtructors:dict[TypeForm[Any],TranstructFn[Any]] = {
 # Scalar types whose default transtructor parses a canonical format but which, unlike primitives,
 # allow a prefigure to reshape the raw input first. Keyed on the exact type (no MRO walk),
 # so e.g. `datetime` does not resolve to `date`'s entry by inheritance.
+standard_scalar_types:frozenset[type] = frozenset((bool, bytes, date, datetime, float, int, str, time))
+'''
+The standard scalar classes. A value transtructed to one of these is an instance of exactly the declared class.
+An input that is an instance of a strict subclass of any of them is rejected, e.g. an IntEnum member for `int`.
+A bool input is also rejected for `int` and `float`, despite being an int subclass. A datetime input for `date` is truncated.
+'''
+
+standard_scalar_classes:tuple[type,...] = tuple(standard_scalar_types) # For isinstance.
+
+
 scalar_transtructors:dict[TypeForm[Any],TranstructFn[Any]] = {
   date: transtruct_date,
   datetime: transtruct_datetime,

@@ -4,6 +4,7 @@ from collections import Counter, defaultdict, deque, namedtuple, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from enum import IntEnum, StrEnum
 from traceback import format_exception
 from typing import Annotated, Any, ClassVar, Literal, NamedTuple, TypeForm
 
@@ -48,11 +49,11 @@ utest_exc(ValueError, ttor.transtruct, bool, 2)
 utest_exc(ValueError, ttor.transtruct, bool, 2.5)
 utest_exc(ValueError, ttor.transtruct, bool, None)
 
-# bool passes through to int/float because bool is a subclass of int.
-utest(1, ttor.transtruct, int, True)
-utest(0, ttor.transtruct, int, False)
-utest(1.0, ttor.transtruct, float, True)
-utest(0.0, ttor.transtruct, float, False)
+# bool is rejected for int and float, although it is an int subclass.
+utest_exc(TypeError, ttor.transtruct, int, True)
+utest_exc(TypeError, ttor.transtruct, int, False)
+utest_exc(TypeError, ttor.transtruct, float, True)
+utest_exc(TypeError, ttor.transtruct, float, False)
 
 # Strings that spell booleans must not double-convert through bool into int/float.
 utest_exc(ValueError, ttor.transtruct, int, 'True')
@@ -238,7 +239,7 @@ utest(Counter(a=2), ttor.transtruct, Counter, {'a': 2})
 
 # For struct-like desired types, atom input is a single positional argument.
 utest(DC0('ab'), ttor.transtruct, DC0, 'ab')
-utest(DC0('ab'), ttor.transtruct, DC0, StrSub('ab'))
+utest_exc(TypeError, ttor.transtruct, DC0, StrSub('ab')) # The str field rejects a str subclass instance.
 utest(NTU0('ab'), ttor.transtruct, NTU0, 'ab')
 utest_exc(TranstructorError, ttor.transtruct, NTU1, 'ab')
 
@@ -445,9 +446,11 @@ utest(0, ttor.transtruct, int|str|None, 0)
 utest('0', ttor.transtruct, int|str|None, '0')
 utest(None, ttor.transtruct, int|str|None, None)
 
-# Union members are validated: a primitive value must be an instance of a primitive member to pass through.
+# Union members are validated: a primitive value must be exactly of a primitive member class to pass through.
 utest_exc(TranstructorError, ttor.transtruct, int|str|None, 0.5)
-utest(True, ttor.transtruct, int|str|None, True) # bool is an int subclass.
+utest_exc(TranstructorError, ttor.transtruct, int|str|None, True) # bool is an int subclass, but not an int member.
+utest(True, ttor.transtruct, bool|str, True)
+utest(True, ttor.transtruct, Any|None, True) # Any accepts every value.
 
 
 class CustomInit:
@@ -639,7 +642,7 @@ utest(1, ttor.transtruct, Literal[1, 2], 1)
 utest(1, ttor.transtruct, Literal[1, 2], '1')
 utest_exc(TranstructorError, ttor.transtruct, Literal[1, 2], '3')
 utest(True, ttor.transtruct, Literal[True], 'true')
-utest(1, ttor.transtruct, Literal[1, 2], True) # Per PEP 586 True is not a member of Literal[1], but it coerces to int 1.
+utest_exc(TranstructorError, ttor.transtruct, Literal[1, 2], True) # Per PEP 586 True is not a member of Literal[1].
 utest(None, ttor.transtruct, Literal['n', None], None) # None is permitted in Literal.
 
 # None is shorthand for NoneType.
@@ -899,3 +902,43 @@ for _std_desired, _std_input, _std_expected in (
   _std_result = ttor.transtruct(_std_desired, _std_input)
   utest_val(_std_expected, _std_result, desc=f'{_std_desired} from {type(_std_input).__name__}')
   utest(type(_std_expected), type, _std_result)
+
+
+# A standard scalar type produces exactly the declared class; an instance of a strict subclass of a standard scalar is rejected.
+
+class IntSub(int): pass
+
+class FloatSub(float): pass
+
+class BytesSub(bytes): pass
+
+class DateSub(date): pass
+
+class DatetimeSub(datetime): pass
+
+class Level(IntEnum):
+  low = 1
+
+class Mode(StrEnum):
+  on = 'on'
+
+for _sub_desired, _sub_input in (
+  (int, IntSub(3)), (int, Level.low), (bool, Level.low), (float, FloatSub(1.5)), (float, IntSub(3)),
+  (str, StrSub('a')), (str, Mode.on), (int, StrSub('3')), (bytes, BytesSub(b'a')),
+  (date, DateSub(2026, 1, 2)), (datetime, DatetimeSub(2026, 1, 2)), (date, DatetimeSub(2026, 1, 2)),
+  (datetime, StrSub('2026-01-02')), (int|None, Level.low), (list[int], [Level.low]),
+):
+  utest_exc(TypeError, ttor.transtruct, _sub_desired, _sub_input)
+
+# A union reports a value outside its members, and a mapping reports its failed items, as structural errors.
+utest_exc(TranstructorError, ttor.transtruct, int|str, Mode.on)
+utest_exc(TranstructorError, ttor.transtruct, dict[str,int], {Mode.on: 1})
+
+# Exact values pass through as the same object.
+_exact_cases:list[tuple[TypeForm[Any],Any]] = [(int, 3), (float, 1.5), (str, 'a'), (bytes, b'a'), (date, date(2026, 1, 2)),
+  (datetime, datetime(2026, 1, 2, 3)), (time, time(1)), (int|str, 'a'), (int|None, 3)]
+for _exact_desired, _exact_input in _exact_cases:
+  utest_val(True, ttor.transtruct(_exact_desired, _exact_input) is _exact_input, desc=f'{_exact_desired} passes through')
+
+utest(date(2026, 1, 2), ttor.transtruct, date, datetime(2026, 1, 2, 3, 4)) # A datetime is truncated to a date.
+utest(3.0, ttor.transtruct, float, 3) # An int converts to a float.
