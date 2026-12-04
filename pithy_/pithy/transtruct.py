@@ -79,6 +79,9 @@ class TranstructorInputError(Exception):
   A prefigure or selector may raise this class itself to reject input with a reason of its own.
   Such an error is not replaced: it propagates and gains notes like any other.
   Its reason is shown by every transtructor, so it must not contain data that the source treats as sensitive.
+  The same holds for a cause that the callback chains with `from`.
+  An exception that the callback was handling when it raised is chained implicitly; a sensitive transtructor
+  keeps tracebacks from rendering it, and any other transtructor shows it.
   '''
 
   reason:str
@@ -324,6 +327,12 @@ class Transtructor:
     Every transtructor returned by `transtructor_for` is wrapped, so the enclosing levels can rely on that.
     An input error passing through gains a note naming the desired type at this level.
     Any other exception is replaced; examples are a failure of a prefigure, a selector or the iteration of the input.
+
+    A sensitive transtructor also sets `__suppress_context__` on an input error passing through.
+    An input error raised without `from` while another exception is being handled is chained to that exception implicitly,
+    and its message is not known to be safe to show. This happens when a callback raises an input error, or calls
+    a transtructor, inside its own `except` clause. The flag keeps tracebacks from rendering that context.
+    It does not affect a cause chained with `from`, and any other transtructor leaves the context visible for debugging.
     '''
     shows_input = self.shows_input
 
@@ -333,6 +342,7 @@ class Transtructor:
       except TranstructorInputError as e: # The usual path of a failure in a nested conversion, or one that a callback raised.
         detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
         if shows_input: detail += f'; input: {_limited_repr(v, desired_type)}'
+        else: e.__suppress_context__ = True # See the docstring.
         e.add_note(detail)
         raise
       except Exception as e: self._raise_replacement(e, f'conversion raised {type(e).__qualname__}', desired_type, v)

@@ -1292,3 +1292,30 @@ utest_val(False, private_input in _failure_text(Counter[str], QuotesContent(priv
   desc='input attribute error is not rendered for a Counter element failure')
 utest_val(False, private_input in _failure_text(dict[str,int], QuotesContent(private_input)),
   desc='input attribute error is not rendered for a pair failure')
+
+
+# A sensitive transtructor does not render the implicit context of an input error; any other transtructor does.
+# The context arises when a callback raises an input error inside its own `except` clause without `from`.
+
+implicit_context_ttor = Transtructor(strict=False, sensitive=True)
+
+@implicit_context_ttor.prefigure(RejectInput)
+def _prefigure_raises_in_handler(desired:Any, val:Any, ctx:Any) -> Any:
+  try: raise KeyError(val)
+  except KeyError: raise TranstructorInputError('rejected in a handler', desired, val)
+
+utest((KeyError, True), lambda: (
+  type((e := _failure(RejectInput, private_input, implicit_context_ttor)).__context__), e.__suppress_context__))
+utest_val(False, private_input in _failure_text(list[RejectInput], [private_input], implicit_context_ttor),
+  desc='implicit context is not rendered by a sensitive transtructor')
+utest_val(True, private_input in _failure_text(list[RejectInput], [private_input], implicit_context_ttor.derive(sensitive=False)),
+  desc='implicit context is rendered by a non-sensitive transtructor')
+
+# The same holds when a callback calls a transtructor inside its own `except` clause.
+@implicit_context_ttor.prefigure(Wrapper)
+def _prefigure_converts_in_handler(desired:Any, val:Any, ctx:Any) -> Any:
+  try: raise KeyError(private_input)
+  except KeyError: return {'inner': ttor.transtruct(list[str], [1])}
+
+utest_val(False, private_input in _failure_text(Wrapper, {}, implicit_context_ttor),
+  desc='implicit context of a nested conversion is not rendered by a sensitive transtructor')
