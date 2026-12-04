@@ -431,8 +431,10 @@ class Transtructor:
         if type(val) is class_ or (not is_standard and isinstance(val, class_)): return val
         if rejects_atoms and isinstance(val, atom_types): raise _els_input_error(class_, val)
         if rejects_mappings and isinstance(val, Mapping): raise _els_input_error(class_, val)
-        arg = _iter_pairs(val, class_) if checks_pairs and not hasattr(val, 'items') else val
-        return self._construct(class_, val, (arg,))
+        if checks_pairs and not hasattr(val, 'items'): return class_(self._iter_pairs(val, class_)) # type: ignore[call-arg]
+        #^ As for the parameterized collection types, a pair failure propagates through the constructor unchanged,
+        # and a failure of the constructor itself is replaced by the enclosing `try_transtruct`.
+        return self._construct(class_, val, (val,))
 
       return transtruct_unannotated_type
 
@@ -575,13 +577,10 @@ class Transtructor:
           if isinstance(val, atom_types): raise _els_input_error(desired_type, val)
           #^ Checked eagerly so that atom input raises the same error as it does for the other collection types.
           if is_counter: return origin(_transtruct_els(key_ctor, desired_type, val, ctx))
-          items = _iter_pairs(val, desired_type) # Attempt to use the value as an iterable of key-value pairs.
+          items = self._iter_pairs(val, desired_type) # Attempt to use the value as an iterable of key-value pairs.
 
         def transtruct_items() -> Iterator[tuple[Any,Any]]:
-          for idx, item in enumerate(items):
-            try: k, v = item
-            except (TypeError, ValueError) as e:
-              self._raise_replacement(e, f'expected a key-value pair at entry {idx}', desired_type, item)
+          for idx, (k, v) in enumerate(items):
             try: tk = key_ctor(k, ctx)
             except TranstructorInputError as e:
               e._add_step(EntryKey(idx), f'key at entry {idx}', desired_type,
@@ -855,10 +854,21 @@ class Transtructor:
     `val` is the input that the arguments were derived from; it is described by the error.
     '''
     try: return class_(*args, **kwargs)
-    except _transtructor_errors: raise
-    #^ Raised by an argument generator of this module, such as `_iter_pairs`, when the constructor consumes it,
-    # or by a constructor that itself calls a transtructor.
+    except _transtructor_errors: raise # Raised by a constructor that itself calls a transtructor.
     except Exception as e: self._raise_replacement(e, f'constructor raised {type(e).__qualname__}', class_, val)
+
+
+  def _iter_pairs(self, val:Input, desired_type:TypeForm[Any]) -> Iterator[tuple[Any,Any]]:
+    '''
+    Yield the key-value pairs of an input that is neither a mapping nor an atom, rejecting each element that is not a pair.
+    An atom element is rejected explicitly, because a two-character string would otherwise unpack as a key and a value.
+    '''
+    for idx, item in enumerate(val):
+      reason = f'expected a key-value pair at entry {idx}'
+      if isinstance(item, atom_types): raise TranstructorInputError(reason, desired_type, item)
+      try: k, v = item
+      except (TypeError, ValueError) as e: self._raise_replacement(e, reason, desired_type, item)
+      yield k, v
 
 
   def _parse_scalar[D](self, parse:Callable[[Any],D], v:Input, desired_type:type[D]) -> D:
@@ -1058,17 +1068,6 @@ def _iter_els(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
   'Return an iterator over the elements of an input collection, rejecting atom and mapping input.'
   if isinstance(val, atom_types) or isinstance(val, Mapping): raise _els_input_error(desired_type, val)
   return iter(val)
-
-
-def _iter_pairs(val:Input, desired_type:TypeForm[Any]) -> Iterator[Any]:
-  '''
-  Yield the key-value pairs of a non-mapping, non-atom input, rejecting atom pairs.
-  Without the pair check, a two-character string would unpack as a key and a value.
-  '''
-  for idx, pair in enumerate(val):
-    if isinstance(pair, atom_types):
-      raise TranstructorInputError(f'expected a key-value pair at entry {idx}', desired_type, pair)
-    yield pair
 
 
 def _els_input_error(desired_type:TypeForm[Any], val:Input) -> TranstructorInputError:

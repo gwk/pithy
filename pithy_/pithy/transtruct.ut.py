@@ -351,6 +351,8 @@ utest('expected a key-value pair at entry 0; expected: dict[str, int]; received 
 utest('conversion raised TypeError; expected: dict[object, int]; received type: list', _failure_message, dict[object,int],
   [([], 1)], _utest_label='unhashable key')
 utest("expected a key-value pair at entry 0; expected: <class 'dict'>; received type: str", _failure_message, dict, ['ab'])
+utest("expected a key-value pair at entry 0; expected: <class 'dict'>; received type: int", _failure_message, dict, [1],
+  _utest_label='bare dict reports a non-pair element like dict[K,V] does')
 
 # Annotated class fields note the field name for mapping input, or the argument index and field name for positional input.
 utest([f"note: field 'a' of {DC1}"], _locus_notes, DC1, {'a': 'x', 'b': 'b'}, _utest_label='class mapping field note')
