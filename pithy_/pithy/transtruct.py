@@ -10,7 +10,7 @@ from inspect import Parameter, signature
 from itertools import zip_longest
 from operator import or_
 from os import environ
-from types import NoneType
+from types import MethodType, NoneType
 from typing import (Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, NamedTuple, TypeAliasType, TypeForm,
   TypeVar, Union)
 
@@ -30,6 +30,7 @@ Input = Any
 type SelectorFn = Callable[[TypeForm[Any],Input,Ctx],TypeForm[Any]] # Takes the desired type form (a class or union form), raw input, and context; returns the output type form to construct.
 type PrefigureFn = Callable[[TypeForm[Any],Input,Ctx],Input] # Takes the desired type form, raw input, and context; returns input reshaped for transtruction.
 type TranstructFn[Desired] = Callable[[Input,Ctx],Desired] # Takes raw input and context; returns transtructed output of the desired type.
+type ScalarMethod = Callable[[Transtructor,Input,Ctx],Any] # An unbound Transtructor method that converts to a primitive or scalar type.
 
 
 def _cache[**P, R](fn:Callable[P,R]) -> Callable[P,R]:
@@ -367,13 +368,13 @@ class Transtructor:
 
     # Primitive types are excluded from prefigure because they are the hottest path
     # and it usually does not make sense to alter their handling across an entire value tree.
-    try: return primitive_transtructors[desired_type]
+    try: return MethodType(primitive_transtructors[desired_type], self)
     except KeyError: pass
 
     prefigure_fn = self.prefigure_fn_for(desired_type)
 
     # Other scalar types (e.g. date/datetime/time) can be customized via prefigure.
-    try: scalar_fn = scalar_transtructors[desired_type]
+    try: scalar_fn = MethodType(scalar_transtructors[desired_type], self)
     except KeyError: pass
     else:
       if prefigure_fn:
@@ -620,7 +621,7 @@ class Transtructor:
 
       def transtruct_type_arg(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
-        result = transtruct_type(val, ctx)
+        result = self.transtruct_type(val, ctx)
         # A bound that is not a plain class, e.g. Any (which is a class but not a base of anything) or a TypeVar, is not checked.
         # TODO: an unresolved TypeVar bound arises from a field of a bare generic class, which is implicitly parameterized by
         # Any; once parameterized generic classes are supported, substitution should resolve the TypeVar before we get here.
@@ -848,6 +849,78 @@ class Transtructor:
       try: return self.prefigures[t]
       except KeyError: pass
     return None
+
+
+  def transtruct_bool(self, v:Input, ctx:Ctx) -> bool:
+    _reject_standard_subclass(v, bool)
+    try: return bool_vals[v]
+    except (KeyError, TypeError) as e: raise _boundary_error(e, bool, v, reason='not a recognized bool value')
+
+
+  def transtruct_bytes(self, v:Input, ctx:Ctx) -> bytes:
+    if type(v) is bytes: return v
+    _reject_standard_subclass(v, bytes)
+    raise TranstructorInputError(_unaccepted_type, bytes, v)
+
+
+  def transtruct_int(self, v:Input, ctx:Ctx) -> int:
+    if type(v) is int: return v
+    _reject_standard_subclass(v, int)
+    if type(v) is bool: raise TranstructorInputError(_unaccepted_type, int, v)
+    if type(v) is float and not v.is_integer(): raise TranstructorInputError('non-integral float', int, v)
+    return _parse_scalar(int, v, int)
+
+
+  def transtruct_float(self, v:Input, ctx:Ctx) -> float:
+    if type(v) is float: return v
+    _reject_standard_subclass(v, float)
+    if type(v) is bool: raise TranstructorInputError(_unaccepted_type, float, v)
+    return _parse_scalar(float, v, float)
+
+
+  def transtruct_None(self, v:Input, ctx:Ctx) -> None:
+    if v is None: return None
+    raise TranstructorInputError(_unaccepted_type, NoneType, v)
+
+
+  def transtruct_object(self, v:Input, ctx:Ctx) -> object:
+    return v
+
+
+  def transtruct_str(self, v:Input, ctx:Ctx) -> str:
+    if type(v) is str: return v
+    _reject_standard_subclass(v, str)
+    raise TranstructorInputError(_unaccepted_type, str, v)
+
+
+  def transtruct_date(self, v:Input, ctx:Ctx) -> date:
+    if type(v) is date: return v
+    if type(v) is datetime: return v.date() # Truncate to a pure date.
+    _reject_standard_subclass(v, date)
+    if type(v) is str: return _parse_scalar(date.fromisoformat, v, date)
+    raise TranstructorInputError(_unaccepted_type, date, v)
+
+
+  def transtruct_datetime(self, v:Input, ctx:Ctx) -> datetime:
+    if type(v) is datetime: return v
+    _reject_standard_subclass(v, datetime)
+    if type(v) is str: return _parse_scalar(datetime.fromisoformat, v, datetime)
+    raise TranstructorInputError(_unaccepted_type, datetime, v)
+
+
+  def transtruct_time(self, v:Input, ctx:Ctx) -> time:
+    if type(v) is time: return v
+    _reject_standard_subclass(v, time)
+    if type(v) is str: return _parse_scalar(time.fromisoformat, v, time)
+    raise TranstructorInputError(_unaccepted_type, time, v)
+
+
+  def transtruct_type(self, v:Any, ctx:Ctx) -> type:
+    if isinstance(v, type): return v
+    if type(v) is str:
+      try: return named_types[v.lower()]
+      except KeyError: pass
+    raise TranstructorInputError('expected a type or a known type name', type, v)
 
 
 def _instantiate_bare(class_:type[Desired], annotations:dict[str,TypeForm[Any]], typed_kwargs:dict[str,Any]) -> Desired:
@@ -1090,70 +1163,6 @@ def _parse_scalar[D](parse:Callable[[Any],D], v:Input, desired_type:type[D]) -> 
   except Exception as e: raise _boundary_error(e, desired_type, v, reason=f'invalid {desired_type.__qualname__}')
 
 
-def transtruct_bool(v:Input, ctx:Ctx) -> bool:
-  _reject_standard_subclass(v, bool)
-  try: return bool_vals[v]
-  except (KeyError, TypeError) as e: raise _boundary_error(e, bool, v, reason='not a recognized bool value')
-
-
-def transtruct_bytes(v:Input, ctx:Ctx) -> bytes:
-  if type(v) is bytes: return v
-  _reject_standard_subclass(v, bytes)
-  raise TranstructorInputError(_unaccepted_type, bytes, v)
-
-
-def transtruct_int(v:Input, ctx:Ctx) -> int:
-  if type(v) is int: return v
-  _reject_standard_subclass(v, int)
-  if type(v) is bool: raise TranstructorInputError(_unaccepted_type, int, v)
-  if type(v) is float and not v.is_integer(): raise TranstructorInputError('non-integral float', int, v)
-  return _parse_scalar(int, v, int)
-
-
-def transtruct_float(v:Input, ctx:Ctx) -> float:
-  if type(v) is float: return v
-  _reject_standard_subclass(v, float)
-  if type(v) is bool: raise TranstructorInputError(_unaccepted_type, float, v)
-  return _parse_scalar(float, v, float)
-
-
-def transtruct_None(v:Input, ctx:Ctx) -> None:
-  if v is None: return None
-  raise TranstructorInputError(_unaccepted_type, NoneType, v)
-
-
-def transtruct_object(v:Input, ctx:Ctx) -> object:
-  return v
-
-
-def transtruct_str(v:Input, ctx:Ctx) -> str:
-  if type(v) is str: return v
-  _reject_standard_subclass(v, str)
-  raise TranstructorInputError(_unaccepted_type, str, v)
-
-
-def transtruct_date(v:Input, ctx:Ctx) -> date:
-  if type(v) is date: return v
-  if type(v) is datetime: return v.date() # Truncate to a pure date.
-  _reject_standard_subclass(v, date)
-  if type(v) is str: return _parse_scalar(date.fromisoformat, v, date)
-  raise TranstructorInputError(_unaccepted_type, date, v)
-
-
-def transtruct_datetime(v:Input, ctx:Ctx) -> datetime:
-  if type(v) is datetime: return v
-  _reject_standard_subclass(v, datetime)
-  if type(v) is str: return _parse_scalar(datetime.fromisoformat, v, datetime)
-  raise TranstructorInputError(_unaccepted_type, datetime, v)
-
-
-def transtruct_time(v:Input, ctx:Ctx) -> time:
-  if type(v) is time: return v
-  _reject_standard_subclass(v, time)
-  if type(v) is str: return _parse_scalar(time.fromisoformat, v, time)
-  raise TranstructorInputError(_unaccepted_type, time, v)
-
-
 _unaccepted_type = 'input type is not accepted'
 
 
@@ -1164,14 +1173,6 @@ def _reject_standard_subclass(v:Input, desired_type:type) -> None:
   '''
   if type(v) not in standard_scalar_types and isinstance(v, standard_scalar_classes):
     raise TranstructorInputError('input is an instance of a subclass of a standard scalar type', desired_type, v)
-
-
-def transtruct_type(v:Any, ctx:Ctx) -> type:
-  if isinstance(v, type): return v
-  if type(v) is str:
-    try: return named_types[v.lower()]
-    except KeyError: pass
-  raise TranstructorInputError('expected a type or a known type name', type, v)
 
 
 def bool_for_val(val:Any) -> bool:
@@ -1218,16 +1219,16 @@ for which a subclass instance is a member that passes through unchanged.
 # Bare (unparameterized) desired classes deriving from these construct by iterating their argument.
 
 
-primitive_transtructors:dict[TypeForm[Any],TranstructFn[Any]] = {
-  Any: transtruct_object,
-  bool: transtruct_bool,
-  bytes: transtruct_bytes,
-  float: transtruct_float,
-  int: transtruct_int,
-  NoneType: transtruct_None,
-  object: transtruct_object,
-  str: transtruct_str,
-  type: transtruct_type,
+primitive_transtructors:dict[TypeForm[Any],ScalarMethod] = {
+  Any: Transtructor.transtruct_object,
+  bool: Transtructor.transtruct_bool,
+  bytes: Transtructor.transtruct_bytes,
+  float: Transtructor.transtruct_float,
+  int: Transtructor.transtruct_int,
+  NoneType: Transtructor.transtruct_None,
+  object: Transtructor.transtruct_object,
+  str: Transtructor.transtruct_str,
+  type: Transtructor.transtruct_type,
 }
 
 
@@ -1244,10 +1245,10 @@ A bool input is also rejected for `int` and `float`, despite being an int subcla
 standard_scalar_classes:tuple[type,...] = tuple(standard_scalar_types) # For isinstance.
 
 
-scalar_transtructors:dict[TypeForm[Any],TranstructFn[Any]] = {
-  date: transtruct_date,
-  datetime: transtruct_datetime,
-  time: transtruct_time,
+scalar_transtructors:dict[TypeForm[Any],ScalarMethod] = {
+  date: Transtructor.transtruct_date,
+  datetime: Transtructor.transtruct_datetime,
+  time: Transtructor.transtruct_time,
 }
 
 
