@@ -2,7 +2,7 @@
 
 
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict as dataclass_asdict
 from datetime import date, datetime, time
 from functools import cache, reduce
@@ -11,8 +11,8 @@ from itertools import zip_longest
 from operator import or_
 from os import environ
 from types import MethodType, NoneType
-from typing import (Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, NamedTuple, TypeAliasType, TypeForm,
-  TypeVar, Union)
+from typing import (Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, NamedTuple, NoReturn, TypeAliasType,
+  TypeForm, TypeVar, Union)
 
 from .secrets import SecretBytes, SecretStr
 from .type_utils import is_a, is_dataclass_instance, is_namedtuple, is_type_namedtuple, normalize_type_form
@@ -72,8 +72,9 @@ class TranstructorInputError(Exception):
 
   An exception raised by a callback (a constructor, prefigure or selector) or a parser is replaced by this class.
   Its class is kept as `cause_type` and named in `reason`.
-  For a sensitive transtructor its message may contain input data, so the original exception is suppressed with `from None`.
-  Otherwise its message is kept as `cause_message` and it is chained as the cause.
+  Its message may contain input data, so a sensitive transtructor raises the replacement `from None`.
+  Traceback rendering then omits the original exception, but it remains reachable as `__context__`.
+  Any other transtructor keeps the message as `cause_message` and chains the original as the cause.
 
   A prefigure or selector may raise this class itself to reject input with a reason of its own.
   Such an error is not replaced: it propagates and gains notes like any other.
@@ -95,20 +96,16 @@ class TranstructorInputError(Exception):
   cause_message:str|None
   'The message of the exception that this error replaced. None for a sensitive transtructor, and when there was none.'
 
-  def __init__(self, reason:str, desired_type:TypeForm[Any], val:Any, *, cause_type:type[BaseException]|None=None) -> None:
+  def __init__(self, reason:str, desired_type:TypeForm[Any], val:Any, *, cause_type:type[BaseException]|None=None,
+   cause_message:str|None=None) -> None:
     self.reason = reason
     self.desired_type = desired_type
     self.received_type = type(val)
     self.cause_type = cause_type
-    self.cause_message = None
+    self.cause_message = cause_message
     self._steps:list[PathStep] = [] # Innermost first, in the order that the enclosing levels add them.
-    self._replaced:Exception|None = None # The replaced exception, held until the innermost `try_transtruct` settles it.
-    super().__init__(str(self))
-
-
-  def __str__(self) -> str:
-    cause = f': {self.cause_message}' if self.cause_message else ''
-    return f'{self.reason}{cause}; expected: {self.desired_type}; received type: {self.received_type.__qualname__}'
+    cause = f': {cause_message}' if cause_message else ''
+    super().__init__(f'{reason}{cause}; expected: {desired_type}; received type: {self.received_type.__qualname__}')
 
 
   @property
@@ -124,21 +121,6 @@ class TranstructorInputError(Exception):
     'Record that the failure lies within the part of `container_type` that `step` identifies, as a path step and a note.'
     self._steps.append(step)
     self.add_note(f'note: {desc} of {container_type}{detail}')
-
-
-  def _settle_replaced(self, shows_input:bool) -> None:
-    '''
-    Reveal or discard the exception that this error replaced, according to the policy of the transtructor that caught it.
-    This is called by the innermost `try_transtruct`, so that an enclosing transtructor with a different policy,
-    which is possible when a callback calls another transtructor, cannot reveal what a sensitive one withheld.
-    '''
-    replaced = self._replaced
-    if replaced is None: return
-    self._replaced = None
-    if not shows_input: return
-    self.cause_message = str(replaced)
-    self.__cause__ = replaced
-    self.args = (str(self),)
 
 
 
@@ -329,9 +311,31 @@ class Transtructor:
     if normalized_type is not desired_type: return self.transtructor_for(normalized_type)
 
     if self.selector_fn_for(desired_type):
-      return try_transtruct(self.transtructor_for_selector(desired_type), desired_type, self.shows_input)
+      return self.try_transtruct(self.transtructor_for_selector(desired_type), desired_type)
 
-    return try_transtruct(self.transtructor_post_selector_for(desired_type), desired_type, self.shows_input)
+    return self.try_transtruct(self.transtructor_post_selector_for(desired_type), desired_type)
+
+
+  def try_transtruct[D](self, tf:TranstructFn[D], desired_type:TypeForm[Any]) -> TranstructFn[D]:
+    '''
+    Wrap a transtruct function so that it raises only TranstructorInputError and TranstructorSchemaError.
+    Every transtructor returned by `transtructor_for` is wrapped, so the enclosing levels can rely on that.
+    An input error passing through gains a note naming the desired type at this level.
+    Any other exception is replaced; examples are a failure of a prefigure, a selector or the iteration of the input.
+    '''
+    shows_input = self.shows_input
+
+    def _try_transtruct(v:Input, ctx:Ctx) -> D:
+      try: return tf(v, ctx)
+      except TranstructorSchemaError: raise
+      except TranstructorInputError as e: # The usual path of a failure in a nested conversion, or one that a callback raised.
+        detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
+        if shows_input: detail += f'; input: {_limited_repr(v, desired_type)}'
+        e.add_note(detail)
+        raise
+      except Exception as e: self._raise_replacement(e, f'conversion raised {type(e).__qualname__}', desired_type, v)
+
+    return _try_transtruct
 
 
   def transtructor_for_selector(self, static_type:TypeForm[Desired]) -> TranstructFn[Desired]:
@@ -428,8 +432,7 @@ class Transtructor:
         if rejects_atoms and isinstance(val, atom_types): raise _els_input_error(class_, val)
         if rejects_mappings and isinstance(val, Mapping): raise _els_input_error(class_, val)
         arg = _iter_pairs(val, class_) if checks_pairs and not hasattr(val, 'items') else val
-        try: return class_(arg) # type: ignore[call-arg]
-        except Exception as e: raise _boundary_error(e, class_, val, 'constructor')
+        return self._construct(class_, val, (arg,))
 
       return transtruct_unannotated_type
 
@@ -442,19 +445,16 @@ class Transtructor:
 
         if isinstance(args, class_): return args # A member, including a subclass instance, passes through unchanged.
 
-        try:
-          if is_dataclass_instance(args): return class_(**dataclass_asdict(args))
-          if is_namedtuple(args): return class_(**args._asdict())
-          if isinstance(args, Mapping): return class_(**args)
+        if is_dataclass_instance(args): return self._construct(class_, args, kwargs=dataclass_asdict(args))
+        if is_namedtuple(args): return self._construct(class_, args, kwargs=args._asdict())
+        if isinstance(args, Mapping): return self._construct(class_, args, kwargs=args)
 
-          if not isinstance(args, atom_types):
-            try: it = iter(args)
-            except TypeError: pass
-            else: return class_(*it)
+        if not isinstance(args, atom_types):
+          try: it = iter(args)
+          except TypeError: pass
+          else: return self._construct(class_, args, it)
 
-          return class_(args) # type: ignore[call-arg] # A single positional argument.
-
-        except Exception as e: raise _boundary_error(e, class_, args, 'constructor')
+        return self._construct(class_, args, (args,)) # A single positional argument.
 
       return transtruct_unannotated_namedtuple
 
@@ -499,8 +499,7 @@ class Transtructor:
             e._add_step(name, f'field {name!r}', class_)
             raise
         if is_bare: return _instantiate_bare(class_, constructor_annotations, typed_kwargs)
-        try: return class_(**typed_kwargs)
-        except Exception as e: raise _boundary_error(e, class_, args, 'constructor')
+        return self._construct(class_, args, kwargs=typed_kwargs)
 
       if type(args) in primitive_transtructors or isinstance(args, atom_types): # Single primitive arg.
         # TODO: optimize by processing and passing directly?
@@ -508,7 +507,7 @@ class Transtructor:
 
       # Assume `args` is a positional argument sequence.
       try: args_it = iter(args)
-      except TypeError as e: raise _boundary_error(e, class_, args, reason='input is not iterable')
+      except TypeError as e: self._raise_replacement(e, 'input is not iterable', class_, args)
       typed_args:list[Any] = []
       for idx, (arg, pair) in enumerate(zip_longest(args_it, transtructors.items(), fillvalue=_exhausted)):
         if arg is _exhausted: break # Fewer arguments than fields; the constructor applies defaults or reports the omission.
@@ -520,8 +519,7 @@ class Transtructor:
           e._add_step(name, f'argument {idx} (field {name!r})', class_)
           raise
       if is_bare: return _instantiate_bare(class_, constructor_annotations, dict(zip(constructor_annotations, typed_args)))
-      try: return class_(*typed_args)
-      except Exception as e: raise _boundary_error(e, class_, args, 'constructor')
+      return self._construct(class_, args, typed_args)
 
     return transtruct_annotated_class
 
@@ -583,7 +581,7 @@ class Transtructor:
           for idx, item in enumerate(items):
             try: k, v = item
             except (TypeError, ValueError) as e:
-              raise _boundary_error(e, desired_type, item, reason=f'expected a key-value pair at entry {idx}')
+              self._raise_replacement(e, f'expected a key-value pair at entry {idx}', desired_type, item)
             try: tk = key_ctor(k, ctx)
             except TranstructorInputError as e:
               e._add_step(EntryKey(idx), f'key at entry {idx}', desired_type,
@@ -851,10 +849,49 @@ class Transtructor:
     return None
 
 
+  def _construct(self, class_:type[Desired], val:Input, args:Iterable[Any]=(), kwargs:Mapping[str,Any]=frozendict()) -> Desired:
+    '''
+    Call the constructor of `class_` with the given arguments, replacing any exception that it raises.
+    `val` is the input that the arguments were derived from; it is described by the error.
+    '''
+    try: return class_(*args, **kwargs)
+    except _transtructor_errors: raise
+    #^ Raised by an argument generator of this module, such as `_iter_pairs`, when the constructor consumes it,
+    # or by a constructor that itself calls a transtructor.
+    except Exception as e: self._raise_replacement(e, f'constructor raised {type(e).__qualname__}', class_, val)
+
+
+  def _parse_scalar[D](self, parse:Callable[[Any],D], v:Input, desired_type:type[D]) -> D:
+    'Call the parser of a scalar type on the input, replacing any exception that it raises.'
+    try: return parse(v)
+    except _transtructor_errors: raise
+    except Exception as e: self._raise_replacement(e, f'invalid {desired_type.__qualname__}', desired_type, v)
+
+
+  def _raise_replacement(self, e:Exception, reason:str, desired_type:TypeForm[Any], val:Input) -> NoReturn:
+    '''
+    Raise the TranstructorInputError that replaces `e`. Call this from the `except` clause that caught `e`.
+
+    `e` must be an exception that this module did not raise.
+    It comes from a constructor, a prefigure, a selector, a parser or a method of the input.
+    Its message may quote the input, so the `sensitive` option decides what the replacement reveals:
+    * A sensitive transtructor keeps only the class of `e` and raises the replacement `from None`.
+    * Any other transtructor also keeps the message of `e` and chains `e` as the cause.
+
+    A TranstructorInputError or TranstructorSchemaError must not be passed to this function.
+    Every `except Exception` clause that calls it is preceded by a clause that re-raises those two classes:
+    * An input error is raised once, where the failure occurs, and each enclosing level annotates that same exception.
+      A replacement would instead start with an empty path and no notes.
+    * A schema error reports a programming error and must not become an input error.
+    '''
+    if self.shows_input:
+      raise TranstructorInputError(reason, desired_type, val, cause_type=type(e), cause_message=str(e)) from e
+    raise TranstructorInputError(reason, desired_type, val, cause_type=type(e)) from None
+
+
   def transtruct_bool(self, v:Input, ctx:Ctx) -> bool:
     _reject_standard_subclass(v, bool)
-    try: return bool_vals[v]
-    except (KeyError, TypeError) as e: raise _boundary_error(e, bool, v, reason='not a recognized bool value')
+    return self._parse_scalar(bool_vals.__getitem__, v, bool)
 
 
   def transtruct_bytes(self, v:Input, ctx:Ctx) -> bytes:
@@ -868,14 +905,14 @@ class Transtructor:
     _reject_standard_subclass(v, int)
     if type(v) is bool: raise TranstructorInputError(_unaccepted_type, int, v)
     if type(v) is float and not v.is_integer(): raise TranstructorInputError('non-integral float', int, v)
-    return _parse_scalar(int, v, int)
+    return self._parse_scalar(int, v, int)
 
 
   def transtruct_float(self, v:Input, ctx:Ctx) -> float:
     if type(v) is float: return v
     _reject_standard_subclass(v, float)
     if type(v) is bool: raise TranstructorInputError(_unaccepted_type, float, v)
-    return _parse_scalar(float, v, float)
+    return self._parse_scalar(float, v, float)
 
 
   def transtruct_None(self, v:Input, ctx:Ctx) -> None:
@@ -897,21 +934,21 @@ class Transtructor:
     if type(v) is date: return v
     if type(v) is datetime: return v.date() # Truncate to a pure date.
     _reject_standard_subclass(v, date)
-    if type(v) is str: return _parse_scalar(date.fromisoformat, v, date)
+    if type(v) is str: return self._parse_scalar(date.fromisoformat, v, date)
     raise TranstructorInputError(_unaccepted_type, date, v)
 
 
   def transtruct_datetime(self, v:Input, ctx:Ctx) -> datetime:
     if type(v) is datetime: return v
     _reject_standard_subclass(v, datetime)
-    if type(v) is str: return _parse_scalar(datetime.fromisoformat, v, datetime)
+    if type(v) is str: return self._parse_scalar(datetime.fromisoformat, v, datetime)
     raise TranstructorInputError(_unaccepted_type, datetime, v)
 
 
   def transtruct_time(self, v:Input, ctx:Ctx) -> time:
     if type(v) is time: return v
     _reject_standard_subclass(v, time)
-    if type(v) is str: return _parse_scalar(time.fromisoformat, v, time)
+    if type(v) is str: return self._parse_scalar(time.fromisoformat, v, time)
     raise TranstructorInputError(_unaccepted_type, time, v)
 
 
@@ -1052,50 +1089,6 @@ def is_type_form_refinement(subtype:TypeForm[Any], T:TypeForm[Any]) -> bool:
   return isinstance(subtype, type) and isinstance(T, type) and issubclass(subtype, T)
 
 
-def try_transtruct[D](tf:TranstructFn[D], desired_type:TypeForm[Any], shows_input:bool) -> TranstructFn[D]:
-  '''
-  Wrap a transtruct function so that it raises only TranstructorInputError and TranstructorSchemaError.
-  Every transtructor returned by `transtructor_for` is wrapped, so the enclosing levels can rely on that.
-  An input error passing through gains a note naming the desired type at this level.
-  `shows_input` is the policy of the owning transtructor: whether errors may contain input data.
-  '''
-  def _try_transtruct(v:Input, ctx:Ctx) -> D:
-    try: return tf(v, ctx)
-    except Exception as e:
-      error = _boundary_error(e, desired_type, v, 'conversion') # See the invariant in `_boundary_error`.
-      if isinstance(error, TranstructorInputError):
-        error._settle_replaced(shows_input)
-        if error is e:
-          detail = f'note: desired: {desired_type}; received type: {type(v).__qualname__}'
-          if shows_input: detail += f'; input: {_limited_repr(v, desired_type)}'
-          e.add_note(detail)
-      raise error
-  return _try_transtruct
-
-
-def _boundary_error(e:Exception, desired_type:TypeForm[Any], val:Input, action:str='', *, reason:str='') -> Exception:
-  '''
-  Return the exception to raise in place of `e`, which was caught at a boundary with code outside this module.
-  Call this from the `except` clause that caught `e`, and raise the result.
-  Give either `action`, which names what was being called, or `reason`, which replaces the default reason entirely.
-
-  INVARIANT: every `except` clause that can catch an exception from a callback or a nested conversion must use this function.
-  The exceptions are the clauses that catch only TranstructorInputError in order to add a path step and re-raise.
-  This function keeps the three rules together:
-  * A TranstructorSchemaError is returned unchanged. It reports a programming error and must not become an input error.
-  * A TranstructorInputError is returned unchanged. A failure is wrapped once, where it occurs;
-    wrapping it again would discard its notes and path.
-  * Any other exception is replaced by a TranstructorInputError that names only its class.
-    Its message may contain input data, so the innermost `try_transtruct` decides whether to reveal it;
-    see `TranstructorInputError._settle_replaced`. Until then the original is suppressed, as by `from None`.
-  '''
-  if isinstance(e, (TranstructorSchemaError, TranstructorInputError)): return e
-  error = TranstructorInputError(reason or f'{action} raised {type(e).__qualname__}', desired_type, val, cause_type=type(e))
-  error._replaced = e
-  error.__cause__ = None # Equivalent to `raise error from None`; assigning `__cause__` also sets `__suppress_context__`.
-  return error
-
-
 redacted_types:frozenset[type] = frozenset((SecretBytes, SecretStr))
 
 
@@ -1158,10 +1151,7 @@ def _limited_repr(v:Any, desired_type:TypeForm[Any]) -> str:
   return desc
 
 
-def _parse_scalar[D](parse:Callable[[Any],D], v:Input, desired_type:type[D]) -> D:
-  try: return parse(v)
-  except Exception as e: raise _boundary_error(e, desired_type, v, reason=f'invalid {desired_type.__qualname__}')
-
+_transtructor_errors = (TranstructorInputError, TranstructorSchemaError)
 
 _unaccepted_type = 'input type is not accepted'
 
