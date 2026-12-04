@@ -574,8 +574,12 @@ class Transtructor:
       def transtruct_dict(val:Input, ctx:Ctx) -> Any:
         if prefigure_fn: val = prefigure_fn(desired_type, val, ctx)
 
-        try: items = val.items()
-        except AttributeError:
+        items_method = getattr(val, 'items', None)
+        #^ Not `try: val.items()`, so that the work below is not done while an AttributeError is being handled.
+        # An error raised there would be chained to the AttributeError, whose message is not known to be safe to show.
+        if items_method is not None:
+          items = items_method()
+        else:
           if isinstance(val, atom_types): raise _els_input_error(desired_type, val)
           #^ Checked eagerly so that atom input raises the same error as it does for the other collection types.
           if is_counter: return origin(_transtruct_els(key_ctor, desired_type, val, ctx))

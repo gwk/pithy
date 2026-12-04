@@ -1276,3 +1276,19 @@ except KeyError: raise TranstructorInputError('r', T, v) from None
 
 for _unselectable in (object, Any):
   utest_exc(TypeError, Transtructor(strict=False, sensitive=True).selector, _unselectable)
+
+
+# An input error is not chained to an AttributeError from probing the input for `items`.
+# Such a context would be rendered in tracebacks, and an input class can quote its own content in the message.
+
+class QuotesContent:
+  def __init__(self, content:str) -> None: self.content = content
+  def __getattr__(self, name:str) -> Any: raise AttributeError(f'no {name} on {self.content}')
+  def __iter__(self) -> Any: return iter([1])
+
+utest_val(None, _failure(dict[str,int], 'ab').__context__, desc='atom input for a dict type has no context')
+utest_val(None, _failure(Counter[str], QuotesContent(private_input)).__context__, desc='Counter element failure has no context')
+utest_val(False, private_input in _failure_text(Counter[str], QuotesContent(private_input)),
+  desc='input attribute error is not rendered for a Counter element failure')
+utest_val(False, private_input in _failure_text(dict[str,int], QuotesContent(private_input)),
+  desc='input attribute error is not rendered for a pair failure')
