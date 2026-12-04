@@ -241,6 +241,8 @@ class Transtructor:
   Selection iterates: the returned subtype is itself looked up for a selector, allowing progressive refinement,
   until a selector returns the type it was passed or no further selector is registered.
 
+  A selector cannot be registered for `object` or `Any`. Values of those desired types always pass through unchanged.
+
   A selector may be registered for union forms, which have no MRO and are matched exactly.
   Unions are order-insensitive so `Circle|Rect` and `Rect|Circle` are the same key.
   Unions with more than one non-primitive member require such a selector.
@@ -783,7 +785,14 @@ class Transtructor:
     `datatype` may also be a union form; this is required for unions with more than one non-primitive member.
     Such a selector must return a member of the union (or a subclass of a class member), never the union itself.
     See the Transtructor class docstring for the union lookup rules.
+
+    Registering a selector for `object` or `Any` raises TypeError.
+    Lookup walks the MRO, so a selector for `object` would apply to every class,
+    and a field declared `object` or `Any` promises to pass its input through unchanged.
     '''
+    if datatype is object or datatype is Any:
+      raise TypeError(f'selector cannot be registered for {datatype!r}; values of type `object` and `Any` pass through unchanged.')
+
     def selector_decorator(fn:SelectorFn) -> SelectorFn:
         self.selectors[datatype] = fn
         return fn

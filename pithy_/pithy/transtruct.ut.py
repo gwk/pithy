@@ -1270,3 +1270,9 @@ utest(0, _violation_count, '''
 try: f()
 except KeyError: raise TranstructorInputError('r', T, v) from None
 ''')
+
+
+# A selector cannot be registered for `object` or `Any`; values of those types pass through unchanged.
+
+for _unselectable in (object, Any):
+  utest_exc(TypeError, Transtructor(strict=False, sensitive=True).selector, _unselectable)
