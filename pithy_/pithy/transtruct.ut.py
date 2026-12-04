@@ -1,5 +1,7 @@
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
+import ast
+import builtins
 from collections import Counter, defaultdict, deque, namedtuple, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -8,6 +10,7 @@ from enum import IntEnum, StrEnum
 from traceback import format_exception
 from typing import Annotated, Any, ClassVar, Literal, NamedTuple, TypeForm, TypeVar
 
+import pithy.transtruct
 from pithy.secrets import SecretStr
 from pithy.transtruct import (bool_for_val, EntryKey, EntryVal, Transtructor, TranstructorInputError, TranstructorSchemaError,
   TranstructorSelectorError)
@@ -1101,3 +1104,169 @@ def _prefigure_wrapper_sensitive(desired:Any, val:Any, ctx:Any) -> Any:
 utest_val(False, private_input in _failure_text(Wrapper, {}, outer_open_ttor),
   desc='inner sensitive failure is not revealed by an outer transtructor')
 utest(((0,), None, None), lambda: ((e := _failure(Wrapper, {}, outer_open_ttor)).path, e.cause_message, e.__cause__))
+
+# The reverse case: a non-sensitive transtructor called from the callback of a sensitive one also keeps its policy.
+# The cause that the inner transtructor chained stays, and the outer one adds no input summary.
+outer_sensitive_ttor = Transtructor(strict=False, sensitive=True)
+
+@outer_sensitive_ttor.prefigure(Wrapper)
+def _prefigure_wrapper_open(desired:Any, val:Any, ctx:Any) -> Any:
+  return {'inner': open_ttor.transtruct(list[int], ['x'])}
+
+utest(((0,), "invalid literal for int() with base 10: 'x'", ValueError), lambda: (
+  (e := _failure(Wrapper, [private_input], outer_sensitive_ttor)).path, e.cause_message, type(e.__cause__)))
+utest_val(False, private_input in _failure_text(Wrapper, [private_input], outer_sensitive_ttor),
+  desc='outer sensitive input is not summarized around an inner non-sensitive failure')
+
+
+# Every site that replaces a foreign exception applies the policy of its transtructor.
+
+def _sensitive_replacement_facts(desired:Any, val:Any, transtructor:Transtructor) -> tuple[Any,...]:
+  e = _failure(desired, val, transtructor)
+  return (e.reason, e.cause_type, e.cause_message, e.__cause__, e.__suppress_context__)
+
+
+def _open_replacement_facts(desired:Any, val:Any, transtructor:Transtructor) -> tuple[Any,...]:
+  e = _failure(desired, val, transtructor)
+  return (e.reason, e.cause_type, type(e.__cause__), e.cause_message == str(e.__cause__))
+
+
+class NotIterable: pass
+
+
+_replacement_cases:tuple[tuple[str,type[Exception],Any,Any,Transtructor],...] = (
+  ('constructor raised ValueError', ValueError, Positive, {'x': -1}, ttor),
+  ('constructor raised TypeError', TypeError, NTU1, {'x': 1}, ttor),
+  ('invalid int', ValueError, int, 'x', ttor),
+  ('invalid float', ValueError, float, 'x', ttor),
+  ('invalid bool', KeyError, bool, 'maybe', ttor),
+  ('invalid bool', TypeError, bool, [], ttor),
+  ('invalid date', ValueError, date, 'x', ttor),
+  ('invalid datetime', ValueError, datetime, 'x', ttor),
+  ('invalid time', ValueError, time, 'x', ttor),
+  ('input is not iterable', TypeError, Positive, NotIterable(), ttor),
+  ('expected a key-value pair at entry 0', TypeError, dict[str,int], [1], ttor),
+  ('expected a key-value pair at entry 0', ValueError, dict, [(1, 2, 3)], ttor),
+  ('conversion raised TypeError', TypeError, dict[object,int], [([], 1)], ttor),
+  ('conversion raised TypeError', TypeError, dict, [([], 1)], ttor),
+  ('conversion raised ValueError', ValueError, RejectInput, private_input, callback_ttor),
+  ('conversion raised ValueError', ValueError, RejectInput, private_input, selector_ttor),
+)
+
+for _reason, _cause_type, _rep_desired, _rep_val, _rep_ttor in _replacement_cases:
+  utest((_reason, _cause_type, None, None, True), _sensitive_replacement_facts, _rep_desired, _rep_val, _rep_ttor,
+    _utest_label=f'sensitive replacement: {_reason}; {_rep_desired}')
+  utest((_reason, _cause_type, _cause_type, True), _open_replacement_facts, _rep_desired, _rep_val,
+    _rep_ttor.derive(sensitive=False), _utest_label=f'open replacement: {_reason}; {_rep_desired}')
+
+
+# A transtructor error raised inside a constructor or a scalar parser is not replaced.
+
+class CallsTranstructor:
+  def __init__(self, val:Any) -> None:
+    self.val = ttor.transtruct(list[int], val)
+
+class RaisesSchemaError:
+  def __init__(self, val:Any) -> None: raise TranstructorSchemaError('from a constructor')
+
+class IntRaisesSchemaError:
+  def __int__(self) -> int: raise TranstructorSchemaError('from __int__')
+
+utest(((0,), 'invalid int', int, str, ValueError), _failure_facts, CallsTranstructor, [['x']])
+utest_exc(TranstructorSchemaError('from a constructor'), ttor.transtruct, RaisesSchemaError, 1)
+utest_exc(TranstructorSchemaError('from __int__'), ttor.transtruct, int, IntRaisesSchemaError())
+
+
+# The structure of the replacement sites is checked statically, so that a site added later cannot break the rules.
+
+def _replacement_site_violations(source:str) -> tuple[int,list[str]]:
+  '''
+  Check the rules of `Transtructor._raise_replacement` in module source text.
+  Return the number of calls to it and a description of each violation.
+  * It is called only from an `except` clause.
+  * If that clause can catch a transtructor error, the preceding clauses of the same `try` statement catch both classes.
+  * A TranstructorInputError raised directly in an `except` clause is raised `from None`,
+    because implicit chaining would otherwise show the handled exception in tracebacks.
+  '''
+  namespace = {**vars(builtins), **vars(pithy.transtruct)}
+  error_classes = (TranstructorInputError, TranstructorSchemaError)
+
+  def caught_classes(handler:ast.ExceptHandler) -> tuple[type,...]:
+    if handler.type is None: return (BaseException,)
+    val = eval(compile(ast.Expression(handler.type), '<handler>', 'eval'), namespace)
+    return val if isinstance(val, tuple) else (val,)
+
+  def catches(classes:tuple[type,...], error_class:type) -> bool:
+    return issubclass(error_class, classes)
+
+  count = 0
+  violations:list[str] = []
+
+  def visit(node:ast.AST, try_node:ast.Try|None, handler:ast.ExceptHandler|None) -> None:
+    nonlocal count
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)): try_node = handler = None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == '_raise_replacement':
+      count += 1
+      if try_node is None or handler is None:
+        violations.append(f'line {node.lineno}: _raise_replacement is called outside an except clause.')
+      else:
+        classes = caught_classes(handler)
+        preceding = tuple(c for h in try_node.handlers[:try_node.handlers.index(handler)] for c in caught_classes(h))
+        for error_class in error_classes:
+          if catches(classes, error_class) and not catches(preceding, error_class):
+            violations.append(f'line {node.lineno}: the clause can pass {error_class.__name__} to _raise_replacement.')
+    if isinstance(node, ast.Raise) and handler is not None and isinstance(node.exc, ast.Call) \
+     and isinstance(node.exc.func, ast.Name) and node.exc.func.id == 'TranstructorInputError' \
+     and not (isinstance(node.cause, ast.Constant) and node.cause.value is None):
+      violations.append(f'line {node.lineno}: TranstructorInputError is raised in an except clause without `from None`.')
+    if isinstance(node, ast.Try):
+      for stmt in (*node.body, *node.orelse, *node.finalbody): visit(stmt, try_node, handler)
+      for h in node.handlers:
+        for stmt in h.body: visit(stmt, node, h)
+      return
+    for child in ast.iter_child_nodes(node): visit(child, try_node, handler)
+
+  visit(ast.parse(source), None, None)
+  return count, violations
+
+
+def _violation_count(source:str) -> int: return len(_replacement_site_violations(source)[1])
+
+with open(pithy.transtruct.__file__) as _f: _transtruct_source = _f.read()
+utest([], lambda: _replacement_site_violations(_transtruct_source)[1])
+utest(True, lambda: _replacement_site_violations(_transtruct_source)[0] >= 5, _utest_label='the static check finds the sites')
+
+# The check itself detects each kind of violation.
+utest(0, _violation_count, '''
+try: f()
+except _transtructor_errors: raise
+except Exception as e: self._raise_replacement(e, 'r', T, v)
+''')
+utest(0, _violation_count, '''
+try: f()
+except TranstructorSchemaError: raise
+except TranstructorInputError as e: raise
+except Exception as e: self._raise_replacement(e, 'r', T, v)
+''')
+utest(0, _violation_count, '''
+try: f()
+except (TypeError, ValueError) as e: self._raise_replacement(e, 'r', T, v)
+''')
+utest(2, _violation_count, '''
+try: f()
+except Exception as e: self._raise_replacement(e, 'r', T, v)
+''')
+utest(1, _violation_count, '''
+try: f()
+except TranstructorInputError: raise
+except Exception as e: self._raise_replacement(e, 'r', T, v)
+''')
+utest(1, _violation_count, 'self._raise_replacement(e, "r", T, v)')
+utest(1, _violation_count, '''
+try: f()
+except KeyError: raise TranstructorInputError('r', T, v)
+''')
+utest(0, _violation_count, '''
+try: f()
+except KeyError: raise TranstructorInputError('r', T, v) from None
+''')
