@@ -4,16 +4,18 @@ import ast
 import builtins
 from collections import Counter, defaultdict, deque, namedtuple, OrderedDict
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import IntEnum, StrEnum
+from pickle import dumps as pickle_dumps, loads as pickle_loads
 from traceback import format_exception
 from typing import Annotated, Any, ClassVar, Literal, NamedTuple, TypeForm, TypeVar
 
 import pithy.transtruct
 from pithy.secrets import SecretStr
 from pithy.transtruct import (bool_for_val, EntryKey, EntryVal, Transtructor, TranstructorInputError, TranstructorSchemaError,
-  TranstructorSelectorError)
+  TranstructorSelectorError, UnpicklableType)
 from utest import utest, utest_exc, utest_val
 
 
@@ -1373,3 +1375,38 @@ def _prefigure_converts_in_handler(desired:Any, val:Any, ctx:Any) -> Any:
 
 utest_val(False, private_input in _failure_text(Wrapper, {}, implicit_context_ttor),
   desc='implicit context of a nested conversion is not rendered by a sensitive transtructor')
+
+
+# Errors can be copied and pickled. Pickling replaces attributes that cannot be pickled with placeholders.
+
+def _local_class() -> type:
+  class Local: pass
+  return Local
+
+def _error_state(e:Exception) -> tuple[Any,...]:
+  return (type(e), str(e), getattr(e, '__notes__', None), tuple(sorted(e.__dict__.items(), key=lambda p: p[0])))
+
+def _pickled[E:Exception](e:E) -> E:
+  loaded:E = pickle_loads(pickle_dumps(e))
+  return loaded
+
+_pickle_failure = _failure(dict[str,list[int]], {'a': [0, 'x']})
+utest(_error_state(_pickle_failure), lambda: _error_state(copy(_pickle_failure)))
+utest(_error_state(_pickle_failure), lambda: _error_state(_pickled(_pickle_failure)))
+utest(_pickle_failure.path, lambda: _pickled(_pickle_failure).path)
+
+_local_type:Any = _local_class()
+_local_failure = TranstructorInputError('rejected', list[_local_type], _local_type(), cause_type=_local_type)
+utest(_error_state(_local_failure), lambda: _error_state(copy(_local_failure))) # Copying keeps the unpicklable attributes.
+utest((str(_local_failure), UnpicklableType, UnpicklableType, UnpicklableType), lambda: (
+  str(e := _pickled(_local_failure)), e.desired_type, e.received_type, e.cause_type))
+
+_selector_error = TranstructorSelectorError(_select_bad, int, str)
+utest(_error_state(_selector_error), lambda: _error_state(copy(_selector_error)))
+_local_selector_error = TranstructorSelectorError(lambda T, val, ctx: T, _local_class(), str)
+utest(_error_state(_local_selector_error), lambda: _error_state(copy(_local_selector_error)))
+utest((str(_local_selector_error), None, UnpicklableType, str), lambda: (
+  str(e := _pickled(_local_selector_error)), e.selector, e.returned_type, e.declared_type))
+_builtin_selector_error = TranstructorSelectorError(len, int, str) # type: ignore[arg-type] # Any function that pickles will do.
+utest((str(_builtin_selector_error), len, int, str), lambda: (
+  str(e := _pickled(_builtin_selector_error)), e.selector, e.returned_type, e.declared_type))

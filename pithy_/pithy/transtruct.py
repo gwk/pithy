@@ -10,6 +10,7 @@ from inspect import Parameter, signature
 from itertools import zip_longest
 from operator import or_
 from os import environ
+from pickle import dumps as pickle_dumps
 from types import MethodType, NoneType
 from typing import (Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, NamedTuple, NoReturn, TypeAliasType,
   TypeForm, TypeVar, Union)
@@ -82,6 +83,9 @@ class TranstructorInputError(Exception):
   The same holds for a cause that the callback chains with `from`.
   An exception that the callback was handling when it raised is chained implicitly; a sensitive transtructor
   keeps tracebacks from rendering it, and any other transtructor shows it.
+
+  The error can be copied and pickled. Pickling keeps the message, notes and path.
+  It replaces a `desired_type`, `received_type` or `cause_type` that cannot be pickled with UnpicklableType.
   '''
 
   reason:str
@@ -109,6 +113,13 @@ class TranstructorInputError(Exception):
     self._steps:list[PathStep] = [] # Innermost first, in the order that the enclosing levels add them.
     cause = f': {cause_message}' if cause_message else ''
     super().__init__(f'{reason}{cause}; expected: {desired_type}; received type: {self.received_type.__qualname__}')
+
+
+  def __copy__(self) -> TranstructorInputError: return _copy_error(self)
+
+
+  def __reduce__(self) -> tuple[Any,...]:
+    return _reduce_error(self, desired_type=UnpicklableType, received_type=UnpicklableType, cause_type=UnpicklableType)
 
 
   @property
@@ -144,7 +155,19 @@ class TranstructorSelectorError(TranstructorSchemaError):
   '''
   A selector returned a type that does not refine the type that it was asked to select for.
   Unlike other schema errors this is detected per input value, so it may occur for only some inputs.
+
+  The error can be copied and pickled. Pickling keeps the message.
+  It replaces a `selector` that cannot be pickled with None, and such a type with UnpicklableType.
   '''
+
+  selector:SelectorFn|None
+  'The selector that returned the type. None if the error was pickled and the selector could not be.'
+
+  returned_type:TypeForm[Any]
+  'The type that the selector returned.'
+
+  declared_type:TypeForm[Any]
+  'The type that the selector was asked to select for.'
 
   def __init__(self, selector:SelectorFn, returned_type:TypeForm[Any], declared_type:TypeForm[Any]) -> None:
     self.selector = selector
@@ -152,6 +175,24 @@ class TranstructorSelectorError(TranstructorSchemaError):
     self.declared_type = declared_type
     name = getattr(selector, '__qualname__', type(selector).__qualname__)
     super().__init__(f'selector {name} returned {returned_type}, which does not refine the declared type {declared_type}.')
+
+
+  def __copy__(self) -> TranstructorSelectorError: return _copy_error(self)
+
+
+  def __reduce__(self) -> tuple[Any,...]:
+    return _reduce_error(self, selector=None, returned_type=UnpicklableType, declared_type=UnpicklableType)
+
+
+
+class UnpicklableType(Exception):
+  '''
+  The placeholder for a type that could not be pickled as an attribute of a transtructor error.
+  Classes and functions are pickled by module and qualified name, so one defined inside a function cannot be pickled.
+  The error message still names the original type.
+
+  This is an exception class so that it is a valid `cause_type`. It is never raised.
+  '''
 
 
 
@@ -1338,3 +1379,33 @@ bool_vals:dict[Any,bool] = dict([
 # Read once so CLI tools and local servers can opt into detailed errors without threading a policy through calls.
 # Unset, empty, false-like and unrecognized values leave input diagnostics disabled.
 dbg_transtruct = bool_str_vals.get(environ.get('PITHY_DBG_TRANSTRUCT', ''), False)
+
+
+def _copy_error[E:Exception](error:E) -> E:
+  '''
+  Return a shallow copy of a transtructor error, keeping every attribute.
+
+  The error classes define `__copy__` with this function because `copy.copy` otherwise builds the copy from `__reduce__`.
+  Their `__reduce__` is meant for pickling and replaces unpicklable attributes with placeholders.
+  A copy stays in the same process, so it has no need for the replacement.
+  '''
+  copy:E = Exception.__new__(type(error), *error.args)
+  copy.__dict__.update(error.__dict__)
+  return copy
+
+
+def _reduce_error(error:Exception, **placeholders:Any) -> tuple[Any,...]:
+  '''
+  Return the `__reduce__` value for a transtructor error.
+  `placeholders` maps the name of each attribute that might not be picklable to the value that replaces it in that case.
+
+  The default reduction rebuilds an exception by calling its class with `args`, which holds only the message.
+  That fails for these classes because `__init__` requires other arguments, so this rebuilds without calling `__init__`.
+  The state is the instance dict, which includes the notes.
+  '''
+  state = dict(error.__dict__)
+  for name, placeholder in placeholders.items():
+    try: pickle_dumps(state[name])
+    except Exception: state[name] = placeholder
+    #^ Pickling the whole error would raise for the same value, so the trial costs little and decides exactly.
+  return (Exception.__new__, (type(error), *error.args), state)
