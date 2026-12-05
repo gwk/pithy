@@ -800,15 +800,18 @@ class Transtructor:
     Such a selector must return a member of the union (or a subclass of a class member), never the union itself.
     See the Transtructor class docstring for the union lookup rules.
 
+    `datatype` is normalized before registration, so a `type X = ...` alias or an Annotated wrapper registers its underlying form.
+
     Registering a selector for `object` or `Any` raises TypeError.
     Lookup walks the MRO, so a selector for `object` would apply to every class,
     and a field declared `object` or `Any` promises to pass its input through unchanged.
     '''
-    if datatype is object or datatype is Any:
+    key = normalize_type_form(datatype)
+    if key is object or key is Any:
       raise TypeError(f'selector cannot be registered for {datatype!r}; values of type `object` and `Any` pass through unchanged.')
 
     def selector_decorator(fn:SelectorFn) -> SelectorFn:
-        self.selectors[datatype] = fn
+        self.selectors[key] = fn
         return fn
     return selector_decorator
 
@@ -826,13 +829,15 @@ class Transtructor:
 
     Primitive types such as `int` and `str` are converted without consulting prefigures, so registering one raises TypeError.
     This includes `object`: lookup walks the MRO, so a prefigure registered for it would instead apply to every other class.
+
+    `datatype` is normalized before registration, so a `type X = ...` alias or an Annotated wrapper registers its underlying form.
     '''
     normalized = normalize_type_form(datatype)
     if normalized in primitive_transtructors:
       raise TypeError(f'prefigure cannot be registered for primitive type {datatype!r}; primitive conversion does not consult prefigures.')
 
     def prefigure_decorator(fn:PrefigureFn) -> PrefigureFn:
-        self.prefigures[datatype] = fn
+        self.prefigures[normalized] = fn
         return fn
     return prefigure_decorator
 

@@ -1274,8 +1274,46 @@ except KeyError: raise TranstructorInputError('r', T, v) from None
 
 # A selector cannot be registered for `object` or `Any`; values of those types pass through unchanged.
 
-for _unselectable in (object, Any):
+type AnyAlias = Any
+
+for _unselectable in (object, Any, AnyAlias, Annotated[object, 'meta']):
   utest_exc(TypeError, Transtructor(strict=False, sensitive=True).selector, _unselectable)
+
+
+# Registration normalizes the type form, so an alias or Annotated wrapper registers its underlying form.
+
+@dataclass
+class DC1Sub(DC1): pass
+
+@dataclass
+class AliasOther:
+  c:int
+
+type DC1Alias = DC1
+type DC1Union = DC1|AliasOther
+
+alias_selector_ttor = Transtructor(strict=False, sensitive=True)
+
+@alias_selector_ttor.selector(DC1Union)
+def _select_for_union_alias(T:Any, val:Any, ctx:Any) -> Any:
+  return DC1 if 'a' in val else AliasOther
+
+utest(AliasOther(2), alias_selector_ttor.transtruct, DC1|AliasOther, {'c': 2})
+utest(DC1(1, 'a'), alias_selector_ttor.transtruct, DC1Union, {'a': 1, 'b': 'a'})
+
+class_alias_ttor = Transtructor(strict=False, sensitive=True)
+
+@class_alias_ttor.selector(DC1Alias)
+def _select_for_class_alias(T:Any, val:Any, ctx:Any) -> Any:
+  return DC1Sub
+
+@class_alias_ttor.prefigure(Annotated[AliasOther, 'meta'])
+def _prefigure_for_annotated(T:Any, val:Any, ctx:Any) -> Any:
+  return {'c': val}
+
+utest(DC1Sub(1, 'a'), class_alias_ttor.transtruct, DC1, {'a': 1, 'b': 'a'})
+utest(AliasOther(3), class_alias_ttor.transtruct, AliasOther, 3)
+utest_exc(TypeError, class_alias_ttor.prefigure, AnyAlias) # An alias of a primitive is still rejected.
 
 
 # An input error is not chained to an AttributeError from probing the input for `items`.
