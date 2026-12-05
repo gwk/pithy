@@ -8,7 +8,7 @@ Each benchmark transtructs one parsed JSON file into dataclasses that model it.
 The data files are shared with the pithy.json.fmt perf test and are fetched by build/update-json-data.bash.
 By default this runs every benchmark; arguments select benchmarks by name.
 * citm: the nativejson-benchmark citm_catalog.json; many small dataclasses and str-keyed dicts.
-* twitter: the nativejson-benchmark twitter.json; wide dataclasses and optional fields.
+* twitter: the nativejson-benchmark twitter.json; wide dataclasses, optional fields and a recursive type.
 * canada: the nativejson-benchmark canada.json; few dataclasses around deeply nested lists of floats.
 
 JSON parsing is not timed. Timing follows the pithy.json.fmt perf test:
@@ -251,7 +251,7 @@ class TwitterStatusMetadata:
 
 
 @dataclass
-class TwitterRetweetedStatus:
+class TwitterStatus:
   contributors: None
   coordinates: None
   created_at: str
@@ -276,12 +276,7 @@ class TwitterRetweetedStatus:
   truncated: bool
   user: TwitterUser
   possibly_sensitive: bool|None = None
-
-
-@dataclass
-class TwitterStatus(TwitterRetweetedStatus):
-  retweeted_status: TwitterRetweetedStatus|None = None
-  #^ Not `TwitterStatus|None`, because transtruct does not support recursive types.
+  retweeted_status: TwitterStatus|None = None
 
 
 @dataclass
