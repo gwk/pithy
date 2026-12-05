@@ -1410,3 +1410,86 @@ utest((str(_local_selector_error), None, UnpicklableType, str), lambda: (
 _builtin_selector_error = TranstructorSelectorError(len, int, str) # type: ignore[arg-type] # Any function that pickles will do.
 utest((str(_builtin_selector_error), len, int, str), lambda: (
   str(e := _pickled(_builtin_selector_error)), e.selector, e.returned_type, e.declared_type))
+
+
+# Recursive types: a class can refer to itself directly, through a union or a collection, and through other classes.
+
+@dataclass
+class RecNode:
+  name:str
+  children:list[RecNode]
+  parent:RecNode|None = None
+  by_name:dict[str,RecNode]|None = None
+  pair:tuple[RecNode,int]|None = None
+
+rec_ttor = Transtructor(strict=True, sensitive=True)
+
+utest(RecNode('a', [RecNode('b', [], parent=RecNode('c', [])), RecNode('d', [], by_name={'e': RecNode('e', [])})],
+    pair=(RecNode('f', []), 1)),
+  rec_ttor.transtruct, RecNode, {'name': 'a', 'pair': [{'name': 'f', 'children': []}, '1'], 'children': [
+    {'name': 'b', 'children': [], 'parent': {'name': 'c', 'children': []}},
+    {'name': 'd', 'children': [], 'by_name': {'e': ['e', []]}}]})
+
+# The recursion can be entered through a type that the class refers to.
+utest([RecNode('a', [RecNode('b', [])])], Transtructor(strict=True, sensitive=True).transtruct, list[RecNode], [['a', [['b', []]]]])
+
+# A failure in a nested level is reported with the whole path.
+utest(('children', 0, 'children', 1, 'name'), lambda: _failure(RecNode, {'name': 'a', 'children': [
+  {'name': 'b', 'children': [{'name': 'c', 'children': []}, {'name': 0, 'children': []}]}]}, rec_ttor).path)
+
+# Mutual recursion between two classes.
+
+@dataclass
+class RecDir:
+  entries:list[RecEntry]
+
+@dataclass
+class RecEntry:
+  name:str
+  dir:RecDir|None = None
+
+utest(RecDir([RecEntry('a'), RecEntry('b', RecDir([RecEntry('c')]))]), rec_ttor.transtruct, RecDir,
+  {'entries': [{'name': 'a'}, {'name': 'b', 'dir': {'entries': [{'name': 'c'}]}}]})
+
+# A recursive type alias.
+type RecTree = list[RecTree]
+type RecJson = dict[str,RecJson]|list[RecJson]|str|int|None
+
+utest([[], [[]]], rec_ttor.transtruct, RecTree, ([], ([],)))
+utest_exc(TranstructorInputError, rec_ttor.transtruct, RecTree, [[], [[0]]])
+utest_exc(TranstructorInputError, Transtructor(strict=True, sensitive=False).transtruct, RecTree, [[], [[0]]])
+#^ A non-sensitive transtructor searches the recursive alias for redacted types in order to summarize the input.
+
+rec_json_ttor = Transtructor(strict=True, sensitive=True)
+
+@rec_json_ttor.selector(dict[str,RecJson]|list[RecJson])
+def _select_rec_json(T:Any, val:Any, ctx:Any) -> Any:
+  return dict[str,RecJson] if isinstance(val, dict) else list[RecJson]
+
+utest({'a': [1, 'b', None, {'c': []}]}, rec_json_ttor.transtruct, RecJson, {'a': (1, 'b', None, {'c': ()})})
+
+# Input nested more deeply than the interpreter recursion limit allows is an input error.
+def _deep_tree(depth:int) -> list[Any]:
+  tree:list[Any] = []
+  for _ in range(depth): tree = [tree]
+  return tree
+
+utest(RecursionError, lambda: _failure(RecTree, _deep_tree(100_000), rec_ttor).cause_type)
+
+# A schema error in a recursive type leaves no transtructor functions in the cache.
+# `RecBadPart` refers back to `RecBad`, so its function is complete before the build of `RecBad` fails.
+
+@dataclass
+class RecBad:
+  part:RecBadPart
+  unsupported:defaultdict[str,int|str]
+
+@dataclass
+class RecBadPart:
+  whole:RecBad|None = None
+
+rec_bad_ttor = Transtructor(strict=True, sensitive=True)
+utest_exc(TranstructorSchemaError, rec_bad_ttor.transtructor_for, RecBad)
+utest_exc(TranstructorSchemaError, rec_bad_ttor.transtructor_for, RecBadPart)
+utest_exc(TranstructorSchemaError, rec_bad_ttor.transtructor_for, RecBad)
+utest(RecNode('a', []), rec_bad_ttor.transtruct, RecNode, ['a', []]) # The transtructor remains usable for other types.

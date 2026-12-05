@@ -11,6 +11,7 @@ from itertools import zip_longest
 from operator import or_
 from os import environ
 from pickle import dumps as pickle_dumps
+from threading import RLock
 from types import MethodType, NoneType
 from typing import (Any, cast, ClassVar, get_args, get_origin, get_type_hints, Literal, NamedTuple, NoReturn, TypeAliasType,
   TypeForm, TypeVar, Union)
@@ -301,6 +302,11 @@ class Transtructor:
   Mutating original values can be faster, but care must be taken to avoid aliasing problems.
   For example, mutating a list/dict from a JSON tree is safe so long as the JSON library does not reuse
   substructure, and the transtructor is the only consumer of the tree.
+
+  A desired type may be recursive: a class can refer to itself in its fields, directly or through other types.
+  Examples are `children:list[Node]` and `parent:Node|None`. A `type X = ...` alias can also refer to itself.
+  Conversion recurses once per level of nesting in the input, and each level uses several Python stack frames.
+  Input nested more deeply than the interpreter recursion limit allows is rejected with a TranstructorInputError.
   '''
 
   def __init__(self, *, strict:bool, sensitive:bool, blank_to_none:bool=False) -> None:
@@ -311,6 +317,12 @@ class Transtructor:
     self._selectors:dict[TypeForm[Any],SelectorFn] = {}
     self._prefigures:dict[TypeForm[Any],PrefigureFn] = {}
     #^ The registration tables are private: the `selector` and `prefigure` decorators normalize and validate each key.
+    self._transtructors = _BuildCache() # The results of `transtructor_for`.
+    self._post_selector_transtructors = _BuildCache() # The results of `transtructor_post_selector_for`.
+    self._forward_cells:dict[TypeForm[Any],list[TranstructFn[Any]]] = {}
+    #^ One cell for each type that `transtructor_for` is currently building. See `_forward_transtructor`.
+    self._build_depth = 0 # The number of nested builds in progress. See `_build`.
+    self._build_lock = RLock() # Guards the build state above, except for lookups of finished results.
 
 
   def derive(self, *, strict:bool|None=None, sensitive:bool|None=None, blank_to_none:bool|None=None) -> Transtructor:
@@ -343,7 +355,6 @@ class Transtructor:
     return transtructor(val, ctx)
 
 
-  @_cache
   def transtructor_for(self, desired_type:TypeForm[Desired]) -> TranstructFn[Desired]:
     '''
     Return a "transtructor" function for the desired output type.
@@ -353,14 +364,61 @@ class Transtructor:
 
     This method is cached per Transtructor instance because the results should be deterministic per type.
     This means that the transtructor instance must not be further customized after the first call to this method.
-    '''
-    normalized_type = normalize_type_form(desired_type)
-    if normalized_type is not desired_type: return self.transtructor_for(normalized_type)
 
+    The function for a type is built together with the functions for all of the types that it refers to.
+    The exceptions are the types that a selector chooses, which are built when the selector first returns them.
+    A schema error in any type that is built leaves none of the functions of that build in the cache.
+    '''
+    try: return self._transtructors.done[desired_type]
+    except KeyError: pass
+
+    with self._build_lock:
+      normalized_type = normalize_type_form(desired_type)
+      cache = self._transtructors
+      transtructor = cache.get(normalized_type)
+      if transtructor is None:
+        if (cell := self._forward_cells.get(normalized_type)) is not None:
+          return _forward_transtructor(cell)
+          #^ This type is being built by an enclosing call, so the desired type is recursive.
+        self._forward_cells[normalized_type] = cell = []
+        try: transtructor = self._build(cache, normalized_type, self._transtructor_for_normalized)
+        finally: del self._forward_cells[normalized_type]
+        cell.append(transtructor)
+      if normalized_type is not desired_type and normalized_type in cache.done:
+        cache.done[desired_type] = transtructor # Let an alias or Annotated wrapper skip normalization next time.
+      return transtructor
+
+
+  def _transtructor_for_normalized(self, desired_type:TypeForm[Desired]) -> TranstructFn[Desired]:
     if self.selector_fn_for(desired_type):
       return self.try_transtruct(self.transtructor_for_selector(desired_type), desired_type)
 
     return self.try_transtruct(self.transtructor_post_selector_for(desired_type), desired_type)
+
+
+  def _build(self, cache:_BuildCache, desired_type:TypeForm[Any], build:Callable[[TypeForm[Any]],TranstructFn[Any]]
+   ) -> TranstructFn[Any]:
+    '''
+    Call `build` for the desired type and record the result in `cache`. The caller must hold the build lock.
+
+    Builds nest, because building the function for a type builds the functions for the types that it refers to.
+    The results are held as pending until the outermost build returns, and only then become visible to lookups.
+    A pending function can hold a forwarding function for a type whose build is still in progress.
+    If that build fails then the forwarding function can never work, so a failure discards every pending result.
+    '''
+    caches = (self._transtructors, self._post_selector_transtructors)
+    self._build_depth += 1
+    try: transtructor = build(desired_type)
+    except BaseException:
+      for c in caches: c.pending.clear()
+      raise
+    finally: self._build_depth -= 1
+    cache.pending[desired_type] = transtructor
+    if not self._build_depth:
+      for c in caches:
+        c.done.update(c.pending)
+        c.pending.clear()
+    return transtructor
 
 
   def try_transtruct[D](self, tf:TranstructFn[D], desired_type:TypeForm[Any]) -> TranstructFn[D]:
@@ -411,7 +469,6 @@ class Transtructor:
     return transtruct_with_selector
 
 
-  @_cache
   def transtructor_post_selector_for(self, desired_type:TypeForm[Desired]) -> TranstructFn[Desired]:
     '''
     Choose a transtructor for the desired output type, but after any selector has been applied.
@@ -423,6 +480,17 @@ class Transtructor:
 
     This means that the transtructor instance must not be further customized after the first call to this method.
     '''
+    try: return self._post_selector_transtructors.done[desired_type]
+    except KeyError: pass
+
+    with self._build_lock:
+      cache = self._post_selector_transtructors
+      transtructor = cache.get(desired_type)
+      if transtructor is None: transtructor = self._build(cache, desired_type, self._transtructor_post_selector_for)
+      return transtructor
+
+
+  def _transtructor_post_selector_for(self, desired_type:TypeForm[Desired]) -> TranstructFn[Desired]:
 
     # Primitive types are excluded from prefigure because they are the hottest path
     # and it usually does not make sense to alter their handling across an entire value tree.
@@ -1040,6 +1108,35 @@ class Transtructor:
     raise TranstructorInputError('expected a type or a known type name', type, v)
 
 
+class _BuildCache:
+  '''
+  The transtructor functions that one Transtructor method has built, keyed by desired type.
+  See `Transtructor._build` for the handling of pending results.
+  '''
+
+  def __init__(self) -> None:
+    self.done:dict[TypeForm[Any],TranstructFn[Any]] = {} # Finished results. Lookups read this without the build lock.
+    self.pending:dict[TypeForm[Any],TranstructFn[Any]] = {} # Results of nested builds whose outermost build is in progress.
+
+  def get(self, desired_type:TypeForm[Any]) -> TranstructFn[Any]|None:
+    'Return the finished or pending function for the desired type, or None. The caller must hold the build lock.'
+    return self.done.get(desired_type) or self.pending.get(desired_type)
+
+
+def _forward_transtructor(cell:list[TranstructFn[Any]]) -> TranstructFn[Any]:
+  '''
+  Return a function that forwards to the transtructor function of a type that is still being built.
+  This is what makes recursive types work: a reference back to such a type receives the forwarding function,
+  because the real function does not exist yet. `transtructor_for` puts the real function in `cell` when the build completes.
+  No transtructor function is called during a build, so the cell is filled before the first call.
+  '''
+
+  def transtruct_forward(val:Input, ctx:Ctx) -> Any:
+    return cell[0](val, ctx)
+
+  return transtruct_forward
+
+
 def _instantiate_bare(class_:type[Desired], annotations:dict[str,TypeForm[Any]], typed_kwargs:dict[str,Any]) -> Desired:
   '''
   Instantiate an annotation-only class (no custom __init__ or __new__) and set converted values as attributes.
@@ -1207,10 +1304,13 @@ def _redact_input(v:Any, desired_type:TypeForm[Any]) -> Any:
   return v
 
 
-def _type_contains_redacted(type_:TypeForm[Any]) -> bool:
+def _type_contains_redacted(type_:TypeForm[Any], _visited:frozenset[int]=frozenset()) -> bool:
   type_ = normalize_type_form(type_)
   if isinstance(type_, type) and type_ in redacted_types: return True
-  return any(_type_contains_redacted(arg) for arg in get_args(type_) if arg is not Ellipsis)
+  if id(type_) in _visited: return False # A recursive type alias; this form is already being searched.
+  #^ Identity suffices, because unwrapping an alias returns the same object each time, and forms need not be hashable.
+  visited = _visited | {id(type_)}
+  return any(_type_contains_redacted(arg, visited) for arg in get_args(type_) if arg is not Ellipsis)
 
 
 def _limited_repr(v:Any, desired_type:TypeForm[Any]) -> str:
