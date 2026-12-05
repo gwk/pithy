@@ -5,7 +5,7 @@ JSON formatting.
 
 # Development
 
-See `perf/pithy/json/fmt/perf-test-json-fmt.py` for a simple perf test.
+See `pithy_/perf/json/fmt/perf-test-json-fmt.py` for a simple perf test.
 '''
 
 from io import BytesIO, Reader, Writer

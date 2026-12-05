@@ -7,7 +7,7 @@ pkgs := 'pyrrhus tolkien tomul pithy utest iotest taptools crafts wu legs tap_ba
 
 pkg_srcs := 'pyrrhus_/pyrrhus tolkien_/tolkien tomul_/tomul pithy_/pithy utest_/utest iotest_/iotest taptools_/taptools crafts_/crafts wu_/wu legs_/legs tap_backblaze_/tap_backblaze tap_betterstack_/tap_betterstack tap_ops_/tap_ops'
 
-typecheck_other_srcs := 'legs_/langs legs_/perf ops perf tap_backblaze_/test-integration test-diff tools'
+typecheck_other_srcs := 'legs_/langs legs_/perf ops pithy_/perf tap_backblaze_/test-integration test-diff tools'
 
 pkg_tests_fast := 'pithy_/test taptools_/test utest_/test'
 pkg_tests_full :=  pkg_tests_fast + ' iotest_/test legs_/test wu_/test'

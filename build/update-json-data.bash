@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dedicated to the public domain under CC0: https://creativecommons.org/publicdomain/zero/1.0/.
 
-# Fetch standard JSON benchmark/conformance data into perf/pithy/json/fmt/data.
+# Fetch standard JSON benchmark/conformance data into pithy_/perf/json/fmt/data.
 # Sources:
 # * nativejson-benchmark: the de facto standard perf trio (canada, citm_catalog, twitter).
 # * sajson testdata: assorted real-world API-response shapes.
@@ -36,7 +36,7 @@ fi
 
 cd "$proj_dir"
 
-data_dir=perf/pithy/json/fmt/data
+data_dir=pithy_/perf/json/fmt/data
 
 mkdir -p "$data_dir/nativejson-benchmark" "$data_dir/sajson" "$data_dir/JSONTestSuite"
 
