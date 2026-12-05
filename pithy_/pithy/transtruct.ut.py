@@ -862,8 +862,24 @@ utest_exc(TranstructorInputError, blank_selector_ttor.derive(blank_to_none=False
 _derived_ttor = strict_ttor.derive(blank_to_none=True)
 utest_val((True, True), (_derived_ttor.strict, _derived_ttor.blank_to_none), desc='derived options')
 utest_val((True, False), (strict_ttor.strict, strict_ttor.blank_to_none), desc='origin options are unchanged')
-utest_val(True, _derived_ttor.selectors is strict_ttor.selectors and _derived_ttor.prefigures is strict_ttor.prefigures,
-  desc='derived registration tables are shared')
+
+# A registration through either transtructor applies to both.
+_sharing_origin_ttor = Transtructor(strict=False, sensitive=True)
+_sharing_derived_ttor = _sharing_origin_ttor.derive(strict=True)
+_sharing_selector_calls:list[Any] = []
+
+@_sharing_derived_ttor.prefigure(DC1)
+def _prefigure_shared(T:Any, val:Any, ctx:Any) -> Any:
+  return {'a': val, 'b': 'shared'}
+
+@_sharing_origin_ttor.selector(DC1)
+def _select_shared(T:Any, val:Any, ctx:Any) -> Any:
+  _sharing_selector_calls.append(val)
+  return T
+
+utest(DC1(1, 'shared'), _sharing_origin_ttor.transtruct, DC1, 1)
+utest(DC1(2, 'shared'), _sharing_derived_ttor.transtruct, DC1, 2)
+utest_val([1, 2], _sharing_selector_calls, desc='selector registered through the origin is called by both transtructors')
 
 
 # A domain type passes a member through unchanged, including an instance of a subclass.

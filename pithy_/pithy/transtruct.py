@@ -267,8 +267,9 @@ class Transtructor:
     self.sensitive = sensitive
     self.blank_to_none = blank_to_none
     self.shows_input = dbg_transtruct or not sensitive # Whether errors may contain input data; see the class docstring.
-    self.selectors:dict[TypeForm[Any],SelectorFn] = {}
-    self.prefigures:dict[TypeForm[Any],PrefigureFn] = {}
+    self._selectors:dict[TypeForm[Any],SelectorFn] = {}
+    self._prefigures:dict[TypeForm[Any],PrefigureFn] = {}
+    #^ The registration tables are private: the `selector` and `prefigure` decorators normalize and validate each key.
 
 
   def derive(self, *, strict:bool|None=None, sensitive:bool|None=None, blank_to_none:bool|None=None) -> Transtructor:
@@ -282,8 +283,8 @@ class Transtructor:
     derived = Transtructor(strict=(self.strict if strict is None else strict),
       sensitive=(self.sensitive if sensitive is None else sensitive),
       blank_to_none=(self.blank_to_none if blank_to_none is None else blank_to_none))
-    derived.selectors = self.selectors
-    derived.prefigures = self.prefigures
+    derived._selectors = self._selectors
+    derived._prefigures = self._prefigures
     return derived
 
 
@@ -811,7 +812,7 @@ class Transtructor:
       raise TypeError(f'selector cannot be registered for {datatype!r}; values of type `object` and `Any` pass through unchanged.')
 
     def selector_decorator(fn:SelectorFn) -> SelectorFn:
-        self.selectors[key] = fn
+        self._selectors[key] = fn
         return fn
     return selector_decorator
 
@@ -837,7 +838,7 @@ class Transtructor:
       raise TypeError(f'prefigure cannot be registered for primitive type {datatype!r}; primitive conversion does not consult prefigures.')
 
     def prefigure_decorator(fn:PrefigureFn) -> PrefigureFn:
-        self.prefigures[normalized] = fn
+        self._prefigures[normalized] = fn
         return fn
     return prefigure_decorator
 
@@ -856,7 +857,7 @@ class Transtructor:
     mro = (datatype, *getattr(datatype, '__mro__', ()))
     #^ A generic alias forwards `__mro__` to its origin class, so the alias itself must be tried explicitly.
     for t in mro:
-      try: return self.selectors[t]
+      try: return self._selectors[t]
       except KeyError: pass
     return None
 
@@ -871,7 +872,7 @@ class Transtructor:
     mro = (datatype, *getattr(datatype, '__mro__', ()))
     #^ A generic alias forwards `__mro__` to its origin class, so the alias itself must be tried explicitly.
     for t in mro:
-      try: return self.prefigures[t]
+      try: return self._prefigures[t]
       except KeyError: pass
     return None
 
