@@ -472,6 +472,28 @@ runTestSuite(async check => {
   check(!editor.querySelector('.md-attachments'), 'The strip is removed when there are no attachments');
   checkEqual(1, editor.querySelectorAll('.md-highlight').length, 'The strip does not disturb the layer');
 
+  // Safari reveals the caret after a paste by scrolling the textarea before the input event lets it grow.
+  // Simulate that with a rule that holds the textarea short, then let it grow as the input event is handled.
+  editor.value = Array.from({length: 100}, (_, i) => `line ${i}`).join('\n');
+  await settle();
+  const shortRule = () => stylesheet.insertRule('#editor > textarea { height: 4em; }', stylesheet.cssRules.length);
+  editor.scrollTop = 0;
+  let short = shortRule();
+  replacement.scrollTop = 200;
+  checkEqual(200, replacement.scrollTop, 'The short textarea scrolls');
+  editor.refresh();
+  stylesheet.deleteRule(short);
+  checkEqual(0, replacement.scrollTop, 'The textarea scroll is reset when the textarea grows');
+  checkEqual(200, editor.scrollTop, 'The host takes the scroll of the textarea');
+  editor.scrollTop = 0;
+  short = shortRule();
+  replacement.scrollTop = 100;
+  await settle();
+  stylesheet.deleteRule(short);
+  checkEqual(0, replacement.scrollTop, 'A scroll of the textarea outside of input is reset');
+  checkEqual(100, editor.scrollTop, 'The host takes that scroll too');
+  editor.value = 'no references';
+
   const style = getComputedStyle(replacement);
   check(style.color === 'rgba(0, 0, 0, 0)', 'The textarea text is transparent');
   checkEqual(0, document.querySelectorAll('markdown-editor [style], style').length, 'No style attributes or elements are created');

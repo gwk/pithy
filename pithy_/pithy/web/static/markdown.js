@@ -224,6 +224,11 @@ class MarkdownEditor extends HTMLElement {
   #onInput = () => this.refresh();
 
   /** @param {Event} event */
+  #onScroll = (event) => {
+    if (event.target === this.textarea) this.#transferTextareaScroll();
+  };
+
+  /** @param {Event} event */
   #onReset = (event) => {
     // A form reset changes the text after this event is dispatched and without an input event.
     if (event.target === this.textarea?.form) setTimeout(() => this.refresh());
@@ -253,6 +258,7 @@ class MarkdownEditor extends HTMLElement {
   connectedCallback() {
     this.addEventListener('input', this.#onInput);
     this.addEventListener('paste', this.#onPaste);
+    this.addEventListener('scroll', this.#onScroll, true); // Scroll events do not bubble; capture those of the textarea.
     document.addEventListener('reset', this.#onReset);
     document.addEventListener('formdata', this.#onFormData); // The event bubbles, and the textarea's form can change.
     // Observe children so that the editor survives DOM replacement, such as an htmx morph or late parsing of the textarea.
@@ -266,6 +272,7 @@ class MarkdownEditor extends HTMLElement {
   disconnectedCallback() {
     this.removeEventListener('input', this.#onInput);
     this.removeEventListener('paste', this.#onPaste);
+    this.removeEventListener('scroll', this.#onScroll, true);
     document.removeEventListener('reset', this.#onReset);
     document.removeEventListener('formdata', this.#onFormData);
     this.#observer.disconnect();
@@ -371,6 +378,24 @@ class MarkdownEditor extends HTMLElement {
     for (let i = start; i < end; i++) layer.insertBefore(mdLineElement(mdNonNull(lines[i])), following);
     this.#keys = keys;
     this.#scheduleFaces();
+    this.#transferTextareaScroll(); // The textarea now has its new height.
+  }
+
+
+  /** Move any scroll offset of the textarea to the host, so that the textarea stays aligned with the coloring layer.
+   *
+   * The textarea is as tall as the text and should never scroll, but its hidden overflow can still be scrolled.
+   * Safari does so when it reveals the caret after a paste, before the input event lets `refresh` grow the textarea.
+   * This happened intermittently in Safari, and not in Chromium.
+   * The textarea was at the top of the host when it scrolled, so the same offset on the host shows what Safari meant to reveal.
+   */
+  #transferTextareaScroll() {
+    const textarea = this.textarea;
+    if (!textarea || (!textarea.scrollTop && !textarea.scrollLeft)) return;
+    this.scrollTop += textarea.scrollTop;
+    this.scrollLeft += textarea.scrollLeft;
+    textarea.scrollTop = 0;
+    textarea.scrollLeft = 0;
   }
 
 

@@ -9,7 +9,8 @@ Every rule below that affects glyph positions must apply identically to both, so
 Coloring must preserve text metrics. markdown.js checks the layout before keeping a bold or italic face on any text.
 
 The host is the scroll container and both children grow to the full text height.
-The textarea therefore never scrolls on its own, and no scroll synchronization is needed.
+The textarea therefore should never scroll on its own, and no scroll synchronization is needed.
+markdown.js moves any scroll that the browser gives the textarea to the host.
 
 The attachment strip occupies an implicit second row and sticks to the bottom of the host.
 
