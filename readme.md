@@ -20,6 +20,7 @@ Please note that the packages published to PyPI frequently lag behind the state 
 # Packaging and Installation
 
 ## Quick Start
+* Prerequisite: install the approved uv release with `ops/common/install-uv.sh` and add `/opt/uv/bin` to `PATH`; see [the ops instructions](ops/readme.md#install-uv).
 * Installation: `just install` for all packages; `sh/install.sh {package} ...` for specific packages. Invokes `uv pip install` against the interpreter selected by `python3`.
 * Development (global python): `just develop-global` for all packages; `sh/develop-global.sh {package} ...` for specific packages. Installs editable packages and the root development dependency group at their `uv.lock` versions into the global python (`/opt/py/bin/python3`, or `$GLOBAL_PYTHON` if set).
 * Development (workspace venv): `just develop-venv`; invokes `uv sync --all-packages` to install all packages editable into the local `.venv`. Then run the activation command it prints.
@@ -30,9 +31,13 @@ Ordinary recipes such as `just check` use `python3` and tools from your `PATH`, 
 Use them directly with your global editable installation, or activate your development venv first.
 To use a prepared uv workspace environment without activation, run `uv run --no-sync just check`.
 `just install` and `just uninstall` both target the interpreter selected by `python3`.
-Global setup installs declared dependency requirements; workspace setup uses `uv.lock`.
+Both development setups install the versions pinned in `uv.lock`. Global setup does not remove installed packages absent from the lock.
 
 ## Details
+
+Pithy is a uv virtual workspace. The root `pyproject.toml` lists the package directories as workspace members. A package that depends on another pithy package names it in `[project.dependencies]` and maps it with `{ workspace = true }` in `[tool.uv.sources]`. The root `uv.lock` records the resolved workspace dependencies. When dependency metadata changes, run `just update-uv-lock` and commit the lockfile; `just check` verifies it with `just check-uv-lock`. Do not embed project-mode `uv run` inside individual recipes.
+
+Dependent repositories use pithy as an external uv workspace; see [context/uv-dependent-setup.md](context/uv-dependent-setup.md) and, for deployed apps, [context/uv-deploy.md](context/uv-deploy.md).
 
 Each package's `$PKG_/pyproject.toml` is checked in and edited by hand. A short script, `build/check-pyproject.py`, verifies each one: values shared across packages must match `common.toml`, and `project.scripts` must match the scripts in the package `bin` directory. The check runs as part of `just check` and in the build/develop shell scripts.
 
