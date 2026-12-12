@@ -6,7 +6,7 @@ These are instructions for working on the pithy project specifically.
 * Routine recipes use `python3` and tools from the caller's `PATH`. They must not silently select or synchronize a project venv.
 * The environment depends on the project and the worktree:
   * If the project justfile defines `develop-global`, then the `main` branch is normally installed as a global editable package.
-  * Otherwise `main` is treated like any other worktree and the expectation for agent sessions is that a venv is active.
+  * Otherwise `main` is treated like any other worktree and the venv should be activated.
   * If the project does not define a pyproject.toml then there is no venv to activate.
 * If the environment exists but a check fails, diagnose missing dependencies and import paths first.
   Do not switch interpreters, recreate the venv or install globally to work around a failure.

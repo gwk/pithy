@@ -1,17 +1,17 @@
 # Pithy Common Instructions
 
-This applies to both the Pithy project and dependents of that project.
+Applicable to the Pithy project and its dependents. See context/session.md for instructions when working on pithy itself.
 
 
-# Agent Development Workflow
+# Agent Workflow
 
-* In general, run `just check` before declaring done. When the checks pass simply say "Checks pass."
-  Skip this step for changes where the actions performed by `check` are clearly irrelevant or unchanged.
-* Verify file changes with `git status` and `git diff`.
+* Run `just check` before declaring done. Skip individual checks when clearly irrelevant or unchanged.
+  When checks pass simply say "Checks pass."
+* Verify worktree status with `git status` and `git diff`.
 
-## Finding and Using Context
+## Finding Context
 
-### Agent Instructions
+### Instructions
 
 All projects use `craft-context` to maintain agent instructions.
 `CTX.md` and its imported files are the instruction sources.
@@ -21,44 +21,40 @@ Each `CTX.md` produces a sibling `AGENTS.md` containing the expanded instruction
 
 ### Local Dependency Sources
 
-Projects expose related local directories through symlinks under `deps/`, managed by `craft-deps`.
-Pithy is available at `deps/pithy` in dependent projects.
-Use these paths to inspect dependency implementations, tests, documentation, and instructions.
-Targets may also be documentation or data directories rather than Git checkouts.
+`craft-deps` manages symlinks to local dependencies under `deps/`, e.g. `deps/pithy` in dependent projects.
+Use them to inspect dependency code, tests, docs and instructions.
+Targets may include data or reference directories outside Git.
 
-Edits through `deps/` modify the original directory and may affect other projects using it.
+Edits through `deps/` modify the target and may affect other projects.
 Before editing a dependency, read its applicable instructions and inspect its Git state; run its checks and manage its changes in that repository.
-Respect its `writable` setting in `_deps.local.json`, which defaults to false.
-This is an advisory permission for consuming tools; the symlink itself does not enforce it or grant filesystem access.
+Respect its `writable` setting in `_deps.local.json`. The sandbox should enforce it, but the symlink and file system permissions do not.
 
-Commit dependency names in `_deps.json`; keep `deps/` and the machine-local path mapping `_deps.local.json` gitignored.
+Commit dependency names in `_deps.json`; `deps/` and `_deps.local.json` are managed by the tool and should be git-ignored.
 Relative paths in `_deps.local.json` resolve from the project root.
-Use `craft-deps [project]` to configure or repair links; it prompts for missing locations and write permissions, and does not clone repositories or install packages.
-Configure the links before invoking uv if its workspace depends on them.
+Use `craft-deps [project]` to configure or repair links; configure links before invoking uv if its workspace depends on them.
 
 ### Find Existing Functionality
 
-From the working project's root, query for existing solutions using `craft-context query [keywords...]`.
-This searches for keywords that modules advertise in both the current project and each immediate dependency under `deps/`.
+From the project root, look for existing solutions using `craft-context query [keywords...]`.
+This searches for keywords that modules advertise in the project and immediate `deps/` dependencies.
 Do this even when the task does not explicitly mention a library or dependency.
 
-When you find candidates, assess the tradeoffs of using existing solutions and discuss any concerns.
+When you find candidates, assess the tradeoffs of using existing code and discuss concerns.
 
 Modules advertise keywords via the special `_context_keywords_` documentation variable.
-Search for technical terms describing both the problem and possible solutions, including relevant standard library identifiers.
+Search for technical terms describing both the problem and possible solutions, including related standard library identifiers.
 Example: For a file concurrency problem; `craft-context query locking concurrency mutex advisory fcntl.flock`
 
-The words of every indexed module's name match automatically, even without metadata.
-Queries match individual words without regard to case; any matching word can return a module.
+Module names match automatically, even without keyword metadata.
+Queries are case-insensitive and match individual words, so any matching word returns a module.
 Quoted phrases and separate words behave identically.
 
 A module can also declare a free-form `_context_status_` string, such as 'experimental' or 'obsolete'.
-Queries show the status in parentheses after the module path; take it into account when assessing candidates.
+Queries show the status after the module path; take it into account when assessing candidates.
 
 Read relevant returned source files before deciding whether new code is necessary.
-An empty result does not establish that functionality is absent: keywords are curated and may be incomplete.
-If no indexes are available or the query reports an error, report the lookup limitation; do not silently skip discovery.
-The context query exists primarily to aid agents so please report failures, degradation, and bad content.
+An empty result does not prove that functionality is absent: keywords are curated and may be incomplete.
+Report missing indexes, query failures, degraded results and bad content. Do not silently skip discovery.
 
 Providers build their index with `craft-context index` (included in `craft-context all`). Queries only read existing indexes.
 Each project maintains its own index through build recipes or precommit hooks;
@@ -68,10 +64,10 @@ indexing one project does not trigger indexing of dependencies.
 
 Two tools produce compact views of Python sources: `pithy.python.summarize` and `pithy.python.deps`.
 Use these to orient before reading whole files. Targets are file paths, directories or dotted module names;
-dotted names resolve through the running Python environment, so run the tools from the project root.
+dotted names resolve through the Python environment, so run the tools from the project root.
 Directory and package walks omit `.ut.py` files unless `-include-utests` is given.
-Summaries prefer `.pyi` interfaces over paired `.py` implementations; headers and `-locs` identify the actual source file.
-Explicit file targets select that file. Dependency analysis continues to use implementations by default.
+Summaries prefer `.pyi` interfaces over paired `.py` implementations. Result headers and `-locs` identify the actual source file.
+Explicit file targets select that file. Dependency analysis considers only `.py` files for directory and dotted module targets.
 
 `python3 -m pithy.python.summarize TARGETS` shows the module docstring and declarations with line numbers, including decorators and docstrings.
 * Append `:name,Class.method` to a target to select definitions; selectors accept glob patterns, and selecting a class lists its members.
@@ -97,7 +93,7 @@ Attribute chains into packages outside the targets stop one attribute past the i
 
 ## Code Documentation
 
-Project documentation generally falls into these six categories:
+Project documentation generally falls into six categories:
 
 * Readme files (`readme.md`).
 * Agent instructions (`CTX.md`).
@@ -107,10 +103,10 @@ Project documentation generally falls into these six categories:
 * Comments.
 
 Keep detailed documentation in one authoritative location; use brief summaries and links elsewhere to maintain discoverability.
-Push details down into the lower docs layers when practical so that they live closer to the code, keeping the higher level docs concise.
+Push details down into the lower docs layers when practical so that they live closer to the code, and keep the higher levels concise.
 
-Document behavior, invariants, constraints, illuminating usage examples and design rationale.
-Do not maintain prose inventories of definitions, signatures, imports or callers that the code-reading tools can regenerate.
+Document behavior, invariants, constraints, illuminating examples and design rationale.
+Do not maintain prose inventories of definitions, signatures, imports or callers that the code-reading tools can generate.
 
 Open docstrings with a summary block of one or a few lines, then a blank line before further detail;
 by default `pithy.python.summarize` shows only that first block for definitions.
@@ -122,7 +118,7 @@ After writing docs, reread them and consider whether they meet our criteria.
 `readme.md` files are primarily for human readers, but agents should also read them.
 They are often the first text read when orienting in a new project, and are presented in directory views by GitHub.
 Each top-level package must have a readme.md in its containing project directory.
-Further subdirectory readmes are optional and should be added only by human devs, but agents must help maintain them.
+Further subdirectory readmes are optional and should be added only by human devs; agents must help maintain them.
 There is no strict length limit, but after a page or two consider moving detail sections into separate documents.
 
 ### Agent Instructions
@@ -154,7 +150,7 @@ Keep implementation explanations in comments.
 
 ### Comments
 
-For the most part, code comments should be used to explain non-obvious aspects and rationale, not to merely narrate the following line.
+Code comments should be used to explain non-obvious aspects and rationale; do not narrate the following line.
 The exception is for long blocks of code where comments can helpfully group related lines.
 
 When a comment reads as summarizing a line or more of code it should be presented first.
@@ -225,7 +221,7 @@ Err on the side of separating work into smaller commits; they should represent o
 It is much easier to squash commits together than split them apart, and smaller commits are more amenable to reordering.
 
 When writing commit messages:
-* Be concise. Do not write elaborate parentheticals.
+* Be concise. No elaborate parentheticals.
 * Do not add agent attribution lines like "Co-authored by ...".
 * If the changes are scoped to a submodule or package, begin with the dotted name, like 'some.deep.submodule: ...'
 * If there is only one package in the repo then you may leave the top level off, like '.deep.submodule: ...'
