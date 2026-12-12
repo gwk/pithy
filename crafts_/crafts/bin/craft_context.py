@@ -66,6 +66,7 @@ Docstrings remain in source for `pithy.python.summarize`; they are not searched 
 
 `craft-context query [-root project] words...` searches the indexes of the project and of each project in `deps/`;
 such dependencies are not searched recursively.
+Queries warn about missing indexes for the project and for dependencies with a root-level CTX.md.
 
 Dependencies under `deps/` are excluded from the project index; each dependency is indexed at its own root.
 Paths are relative to the project root (`-root`, defaulting to the current directory).
@@ -349,7 +350,7 @@ def write_context_index(dest:Path, index:ContextIndex) -> None:
 def load_project_context(root:Path) -> list[ContextModule]:
   '''
   Load existing indexes of the project and its immediate dependencies, resolving module paths for the caller.
-  Reports missing indexes to stderr and skips them. Raises for invalid or unreadable indexes, or if no indexes are found.
+  Raises for invalid or unreadable indexes, or if no indexes are found.
   '''
   if not is_dir(root, follow=True): raise ValueError(f'not a project directory: {root!s}')
   roots = [root]
@@ -366,7 +367,8 @@ def load_project_context(root:Path) -> list[ContextModule]:
     src = project / index_path
     try: index, _ = load_context_index(src)
     except FileNotFoundError:
-      errL(f'craft-context query: {src}: no index; run craft-context index at the project root.')
+      if project == root or is_file(project / ctx_name, follow=True):
+        errL(f'craft-context query: {src}: no index; run craft-context index at the project root.')
       continue
     except (UnicodeError, ValueError) as e:
       raise ValueError(f'{src}: {e} Run craft-context index at the project root.') from e

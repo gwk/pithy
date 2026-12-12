@@ -15,7 +15,7 @@ from pithy.filestatus import file_stat, is_dir, is_link, path_exists
 from pithy.fs import list_dir, make_dir, make_dirs, remove_empty_dir
 from pithy.io import read_bytes_from_path, read_from_path, write_to_path
 from pithy.path import Path
-from utest import utest, utest_exc
+from utest import utest, utest_exc, utest_val
 
 
 # Nested assignments must not override module metadata, and a standalone annotation is not a value assignment.
@@ -123,8 +123,9 @@ with TemporaryDirectory() as tmp:
   utest(False, path_exists, dep_index, follow=True)
   with patch('crafts.bin.craft_context.errL') as errors:
     utest([expected_local], load_project_context, project)
-    utest(2, lambda: errors.call_count)
+    utest_val(0, errors.call_count)
   utest(False, path_exists, dep_index, follow=True)
+  write_to_path(project / 'deps/unindexed/CTX.md', '')
   with patch('crafts.bin.craft_context.outL'):
     Index(root=dependency).run()
 
@@ -142,7 +143,7 @@ with TemporaryDirectory() as tmp:
     Query(root=project, words=['file locking']).run()
     utest([((f'{project}/deps/library/lock.py: file locking',), {}), ((f'{project}/file.py (unmaintained): file',), {})],
       lambda: output.call_args_list)
-    utest(2, lambda: errors.call_count)
+    utest_val(2, errors.call_count)
   for path, data, mtime_ns in snapshots:
     utest(data, read_bytes_from_path, path)
     utest(mtime_ns, lambda: file_stat(path, follow=True).st_mtime_ns)
@@ -162,8 +163,10 @@ with TemporaryDirectory() as tmp:
     utest(invalid, read_from_path, dep_index)
   with patch('crafts.bin.craft_context.load_context_index', side_effect=PermissionError('Cannot read')):
     utest_exc(PermissionError, load_project_context, project)
-  with patch('crafts.bin.craft_context.errL'):
+  remove(project / 'deps/unindexed/CTX.md')
+  with patch('crafts.bin.craft_context.errL') as errors:
     utest_exc(ValueError, load_project_context, project / 'deps/unindexed')
+    utest_val(1, errors.call_count)
   utest_exc(ValueError, load_project_context, workspace / 'missing')
 
 
