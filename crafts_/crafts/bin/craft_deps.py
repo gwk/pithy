@@ -24,7 +24,8 @@ class CraftDeps(Cmd):
   `craft-deps` writes to those locations.
 
   The tool prompts for missing or invalid targets and records machine-specific paths plus a `writable` bool in `_deps.local.json`.
-  `writable` defaults to false and is an advisory permission for other tools to enforce, not a property of the symlink.
+  The prompt defaults to no. Each entry requires an explicit `writable` boolean.
+  Consumers are responsible for enforcing this permission.
 
   Example `_deps.json`:
 
@@ -89,7 +90,7 @@ def prompt_dep(project_dir:str, name:str, suggestion:str|None=None) -> tuple[Dep
     if not path:
       print('craft-deps: a directory path is required.')
       continue
-    try: dep = resolve_dep(project_dir, name, DepLocation(path))
+    try: dep = resolve_dep(project_dir, name, DepLocation(path, writable=False))
     except DepsConfigError as e:
       print(f'craft-deps: {e}')
       continue

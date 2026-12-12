@@ -32,7 +32,7 @@ class DepsConfigError(Exception):
 @dataclass(frozen=True)
 class DepLocation:
   path:str
-  writable:bool = False
+  writable:bool
 
   def __post_init__(self) -> None:
     if not self.path: raise ValueError('path must be a non-empty string')
@@ -43,7 +43,7 @@ class DepLocation:
 class ResolvedDep:
   name:str
   path:str
-  writable:bool = False
+  writable:bool
 
 
 def parse_deps_config(text:str, path:str=deps_config_name) -> tuple[str,...]:
@@ -66,12 +66,12 @@ def parse_deps_local_config(text:str, path:str=deps_local_config_name) -> dict[s
   locations:dict[str,DepLocation] = {}
   for name, value in data.items():
     if not valid_dep_name(name): raise DepsConfigError(f'{path}: invalid dependency name: {name!r}')
-    if not isinstance(value, Mapping) or not set(value) <= {'path', 'writable'} or 'path' not in value:
-      raise DepsConfigError(f'{path}: dependency {name!r} must contain \'path\' and optional \'writable\'')
+    if not isinstance(value, Mapping) or set(value) != {'path', 'writable'}:
+      raise DepsConfigError(f'{path}: dependency {name!r} must contain exactly \'path\' and \'writable\'')
     dep_path = value['path']
     if not isinstance(dep_path, str) or not dep_path:
       raise DepsConfigError(f'{path}: dependency {name!r} path must be a non-empty string')
-    writable = value.get('writable', False)
+    writable = value['writable']
     if not isinstance(writable, bool):
       raise DepsConfigError(f'{path}: dependency {name!r} writable value must be a boolean: {writable!r}')
     locations[name] = DepLocation(dep_path, writable)
