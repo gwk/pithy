@@ -67,7 +67,8 @@ Use these to orient before reading whole files. Targets are file paths, director
 dotted names resolve through the Python environment, so run the tools from the project root.
 Directory and package walks omit `.ut.py` files unless `-include-utests` is given.
 Summaries prefer `.pyi` interfaces over paired `.py` implementations. Result headers and `-locs` identify the actual source file.
-Explicit file targets select that file. Dependency analysis considers only `.py` files for directory and dotted module targets.
+For summaries, explicit file targets select that file.
+Dependency analysis combines references from `.py` and `.pyi` files even when an explicit target names only one of them.
 
 `python3 -m pithy.python.summarize TARGETS` shows the module docstring and declarations with line numbers, including decorators and docstrings.
 * Append `:name,Class.method` to a target to select definitions; selectors accept glob patterns, and selecting a class lists its members.

@@ -1,0 +1,5 @@
+Module dependencies of paired.api:
+collections.abc  json  .model
+
+Symbol dependencies within paired.api:
+paired.api.encode: collections.abc.Sequence  json.dumps  .model.Record

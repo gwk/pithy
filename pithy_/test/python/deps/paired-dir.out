@@ -1,0 +1,10 @@
+Modules with dependencies:
+paired: .api
+paired.api: collections.abc  json  .model
+paired.model: typing
+
+Modules without internal dependencies:
+paired.model
+
+Modules without dependents:
+paired

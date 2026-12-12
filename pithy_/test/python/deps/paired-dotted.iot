@@ -1,0 +1,4 @@
+{
+  'args': ['paired.api', '-dependencies', 'paired.api'],
+  'env': {'PYTHONPATH': 'fixtures'},
+}

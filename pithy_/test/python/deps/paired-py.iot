@@ -1,0 +1,3 @@
+{
+  'args': ['fixtures/paired/api.py', '-dependencies', 'paired.api.encode'],
+}

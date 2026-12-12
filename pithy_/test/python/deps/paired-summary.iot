@@ -1,0 +1,4 @@
+{
+  'cmd': 'python3 -m pithy.python.summarize',
+  'args': ['-uses', 'fixtures/paired/api.py', 'fixtures/paired/api.pyi'],
+}

@@ -1,0 +1,7 @@
+Modules importing paired.model:
+paired.api
+
+Symbol dependents of paired.model.Record:
+paired.api.encode: .model.Record
+  fixtures/paired/api.py:7: def encode(obj:Record) -> str: return result(obj)
+  fixtures/paired/api.pyi:7: def encode(obj:Record) -> result[str]: ...

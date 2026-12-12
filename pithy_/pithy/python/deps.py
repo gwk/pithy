@@ -7,6 +7,9 @@ Module and symbol dependency analysis for Python code.
 * The module import layer: which modules each module imports.
 * The symbol layer: which top-level symbols (functions and classes) reference which symbols across modules.
 
+Each module combines dependencies from its .py implementation and .pyi interface, including type-only imports.
+The two files have independent scopes. Reference sites retain their original file and line.
+
 Modules are parsed lazily, driven by the query:
 * `-dependencies X` parses only the module of X.
 * `-dependents X` parses all targets to obtain the import layer,
@@ -25,14 +28,14 @@ The import and symbol layers resolve against the target roots only.
 '''
 
 from sys import stdlib_module_names
-from typing import Callable, Iterable, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
 from tolkien import Source
 
 from ..ansi import BOLD_OUT, RST_OUT, TXT_B_OUT, TXT_G_OUT, TXT_Y_OUT
 from ..cmdparse import Cmd, flag, opt, pos
 from ..dict import dict_dag_inverse_with_all_keys
-from ..filestatus import is_dir
+from ..filestatus import is_dir, is_file
 from ..fs import abs_path, path_rel_to_current_or_abs
 from ..io import outL
 from ..path import path_join
@@ -46,12 +49,15 @@ from .sem.scopes import build_scope_info, iter_scope_tree, ScopeInfo
 
 
 _context_keywords_ = ['call graph', 'callers', 'dependencies', 'dependency graph', 'dependents', 'import graph', 'imports',
-  'references', 'static analysis', 'symbol references', 'symbols', 'usages', 'who calls']
+  'pyi', 'references', 'static analysis', 'stubs', 'symbol references', 'symbols', 'usages', 'who calls']
 
 
 class DepsCmd(Cmd):
   '''
   Analyze Python module and symbol dependencies.
+
+  Analyze both .py and .pyi files for each module, even when an explicit path names only one of the pair.
+  Results include type-only dependencies and modules with only a stub.
 
   The targets form the universe for the summary and for dependents queries; a dependencies query parses only the named module.
   Without targets, a query's universe defaults to the top-level package containing the queried module,
@@ -96,7 +102,8 @@ def default_universe(spec:str, *, safe_path:bool=False, resolve_module:Callable[
   or the module file itself when it is not in a package.
   The module is the longest dotted prefix of `spec` that resolves, through the Python environment by default.
   '''
-  if resolve_module is None: resolve_module = lambda name: resolve_module_installed(name, safe_path=safe_path)
+  if resolve_module is None:
+    resolve_module = lambda name: resolve_module_installed(name, safe_path=safe_path, prefer_stubs=True)
   parts = spec.split('.')
   for i in range(len(parts), 0, -1):
     path = resolve_module('.'.join(parts[:i]))
@@ -196,9 +203,8 @@ def print_dependents(graph:'DepGraph', spec:str, *, sites:bool=True) -> None:
       outL(BOLD_OUT, f'{name}.{s}', RST_OUT, ': ', fmt_deps(graph, name, {ref.qual for ref in matching}))
       found = True
       if sym and sites:
-        rel_path = path_rel_to_current_or_abs(graph.paths[name])
-        for line in sorted({ref.line for ref in matching}):
-          outL(f'  {rel_path}:{line}: {graph.source_line(name, line)}')
+        for path, line in sorted({(ref.path, ref.line) for ref in matching}):
+          outL(f'  {path_rel_to_current_or_abs(path)}:{line}: {graph.source_line(path, line)}')
   if not found: outL('*none*')
 
 
@@ -213,14 +219,15 @@ class DepGraph:
   modules are parsed and analyzed on demand and cached.
   '''
 
-  def __init__(self, *, safe_path:bool=False, include_utests:bool=False) -> None:
+  def __init__(self, *, safe_path:bool=False, include_utests:bool=False, include_pairs:bool=True) -> None:
     self.safe_path = safe_path
     self.include_utests = include_utests
+    self.include_pairs = include_pairs
     self.search_dirs:list[str] = [] # Explicit target roots used for dependency analysis.
     self.targets:dict[str,str] = {} # Target module name -> file path.
-    self.paths:dict[str,str] = {} # Resolved module name -> file path; superset of `targets`.
+    self.paths:dict[str,str] = {} # One path per module anchors discovery of its sibling file.
     self._scopes:dict[str,ScopeInfo] = {}
-    self._lines:dict[str,list[str]] = {} # Module name -> source lines, for reference sites.
+    self._lines:dict[str,list[str]] = {} # File path -> source lines, for reference sites.
     self._module_deps:dict[str,frozenset[str]] = {}
     self._symbol_refs:dict[str,dict[str,list[Ref]]] = {}
     self._symbol_deps:dict[str,dict[str,frozenset[str]]] = {}
@@ -228,7 +235,8 @@ class DepGraph:
 
   def add_target(self, spec:str) -> None:
     'Add a target: a file path, a directory of Python files, or a dotted module name.'
-    try: paths = resolve_spec_paths(spec, self.resolve_target_module, safe_path=self.safe_path, include_utests=self.include_utests)
+    try:
+      paths = resolve_spec_paths(spec, safe_path=self.safe_path, include_utests=self.include_utests, prefer_stubs=True)
     except SpecResolutionError as e: raise DepsError(str(e)) from None
     for path in paths:
       self.add_file(path)
@@ -242,19 +250,11 @@ class DepGraph:
     self.targets.setdefault(name, path)
 
 
-  def resolve_target_module(self, name:str) -> str|None:
-    '''
-    Resolve a dotted target module name through the Python environment, independent of earlier targets.
-    Installed packages are only consulted for targets, so that the dependency layers resolve against the target roots alone.
-    '''
-    return resolve_module_installed(name, safe_path=self.safe_path)
-
-
   def resolve_module(self, name:str) -> str|None:
     'Resolve a dotted module name to a file path by searching the known roots; returns None if not found.'
     try: return self.paths[name]
     except KeyError: pass
-    path = resolve_module_in_dirs(name, self.search_dirs)
+    path = resolve_module_in_dirs(name, self.search_dirs, prefer_stubs=True)
     if path is not None: self.paths[name] = path
     return path
 
@@ -288,26 +288,36 @@ class DepGraph:
     return spec, None
 
 
-  def scope(self, name:str) -> ScopeInfo:
-    'Parse the module and build its ScopeInfo tree; lazy and cached.'
-    try: return self._scopes[name]
-    except KeyError: pass
+  def scopes(self, name:str) -> Iterator[tuple[str,ScopeInfo]]:
+    'Yield each source and its independent scope, implementation first. Only pair files from the same directory.'
     path = self.resolve_module(name)
     if path is None: raise DepsError(f'cannot resolve module {name!r}.')
+    if self.include_pairs and path.endswith('.pyi'):
+      impl = path[:-1]
+      if is_file(impl, follow=True): yield impl, self._scope(name, impl)
+    yield path, self._scope(name, path)
+    if self.include_pairs and path.endswith('.py'):
+      stub = path + 'i'
+      if is_file(stub, follow=True): yield stub, self._scope(name, stub)
+
+
+  def _scope(self, name:str, path:str) -> ScopeInfo:
+    try: return self._scopes[path]
+    except KeyError: pass
     source = Source.from_path(path)
     try:
       module = sem_for_source(source)
       root = build_scope_info(module, name=name, source=source)
     except SyntaxError as e:
       raise DepsError(fmt_syntax_error(path, e)) from e
-    self._scopes[name] = root
-    self._lines[name] = source.text.split('\n')
+    self._scopes[path] = root
+    self._lines[path] = source.text.split('\n')
     return root
 
 
-  def source_line(self, name:str, line:int) -> str:
+  def source_line(self, path:str, line:int) -> str:
     'The text of a 1-based source line of an analyzed module.'
-    return self._lines[name][line-1]
+    return self._lines[path][line-1]
 
 
   def resolve_relative(self, importer:str, module:str|None, level:int) -> str:
@@ -338,20 +348,20 @@ class DepGraph:
     '''
     try: return self._module_deps[name]
     except KeyError: pass
-    root = self.scope(name)
     deps:set[str] = set()
-    for node in root.node.walk():
-      if isinstance(node, SemImport):
-        for alias in node.names:
-          deps.add(alias.name)
-      elif isinstance(node, SemImportFrom):
-        mod = self.resolve_relative(name, node.module, node.level or 0)
-        for alias in node.names:
-          dep = mod
-          if alias.name != '*':
-            qual = f'{mod}.{alias.name}' if mod else alias.name
-            if self.resolve_module(qual) is not None: dep = qual
-          if dep: deps.add(dep)
+    for _, root in self.scopes(name):
+      for node in root.node.walk():
+        if isinstance(node, SemImport):
+          for alias in node.names:
+            deps.add(alias.name)
+        elif isinstance(node, SemImportFrom):
+          mod = self.resolve_relative(name, node.module, node.level or 0)
+          for alias in node.names:
+            dep = mod
+            if alias.name != '*':
+              qual = f'{mod}.{alias.name}' if mod else alias.name
+              if self.resolve_module(qual) is not None: dep = qual
+            if dep: deps.add(dep)
     result = frozenset(deps)
     self._module_deps[name] = result
     return result
@@ -366,13 +376,14 @@ class DepGraph:
     '''
     try: return self._symbol_refs[name]
     except KeyError: pass
-    root = self.scope(name)
-    collector = _RefCollector(self, name, root)
-    assert isinstance(root.node, SemModule)
-    for stmt in root.node.body:
-      collector.walk(stmt, root, module_symbol, top=module_symbol)
-    self._symbol_refs[name] = collector.refs
-    return collector.refs
+    refs:dict[str,list[Ref]] = {}
+    for path, root in self.scopes(name):
+      collector = _RefCollector(self, name, path, root, refs)
+      assert isinstance(root.node, SemModule)
+      for stmt in root.node.body:
+        collector.walk(stmt, root, module_symbol, top=module_symbol)
+    self._symbol_refs[name] = refs
+    return refs
 
 
   def symbol_deps(self, name:str) -> dict[str,frozenset[str]]:
@@ -399,6 +410,7 @@ module_symbol = '<module>' # The pseudo-symbol for module-level statements outsi
 class Ref(NamedTuple):
   'A reference from a symbol to an absolute module or symbol name, at a 1-based source position.'
   qual:str
+  path:str
   line:int
   col:int
 
@@ -413,11 +425,12 @@ class _RefCollector:
   then takes one more attribute as the symbol; so `import os; os.path.join` records `os.path` and `pkg.mod.f()` records `pkg.mod.f`.
   '''
 
-  def __init__(self, graph:DepGraph, module:str, root:ScopeInfo) -> None:
+  def __init__(self, graph:DepGraph, module:str, path:str, root:ScopeInfo, refs:dict[str,list[Ref]]) -> None:
     self.graph = graph
     self.module = module
+    self.path = path
     self.root = root
-    self.refs:dict[str,list[Ref]] = {}
+    self.refs = refs
     self.scopes = {id(s.node): s for s in iter_scope_tree(root)}
 
 
@@ -474,8 +487,9 @@ class _RefCollector:
     A module-level definition, even inside a conditional block, starts its own top-level symbol;
     a class member is a sub-symbol of the class; a definition inside a function belongs to the function.
     '''
-    if scope is self.root: return node.name, node.name
-    if scope.kind == 'class': return f'{sym}.{node.name}', top
+    if scope is self.root: sym = top = node.name
+    elif scope.kind == 'class': sym = f'{sym}.{node.name}'
+    self.refs.setdefault(sym, []) # A declaration with no dependencies is still queryable.
     return sym, top
 
 
@@ -497,7 +511,7 @@ class _RefCollector:
       for attr in chain[1:]:
         qual = f'{qual}.{attr}'
         if self.graph.resolve_module(qual) is None: break # The first non-module attribute is the symbol.
-    self.refs.setdefault(sym, []).append(Ref(qual, node.line_num, node.col_num))
+    self.refs.setdefault(sym, []).append(Ref(qual, self.path, node.line_num, node.col_num))
 
 
   def resolve_root(self, scope:ScopeInfo, name:str) -> tuple[str,bool]|None:

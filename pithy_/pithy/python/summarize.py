@@ -148,7 +148,7 @@ class SummarizeCmd(Cmd):
           uses = None
           if self.uses:
             # Analyze each file independently: unrelated paths can have the same dotted module name.
-            graph = DepGraph(safe_path=self.safe_path)
+            graph = DepGraph(safe_path=self.safe_path, include_pairs=False)
             graph.add_file(path)
             try: uses = {sym: fmt_deps(graph, summary.name, deps) for sym, deps in graph.symbol_deps(summary.name).items() if deps}
             except DepsError as e:

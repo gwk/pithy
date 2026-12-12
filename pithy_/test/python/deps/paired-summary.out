@@ -1,0 +1,7 @@
+fixtures/paired/api.py: paired.api, 7 lines.
+7: def encode(obj:Record) -> str: …
+     uses: json.dumps  .model.Record
+
+fixtures/paired/api.pyi: paired.api, 7 lines.
+7: def encode(obj:Record) -> result[str]: ...
+     uses: collections.abc.Sequence  .model.Record

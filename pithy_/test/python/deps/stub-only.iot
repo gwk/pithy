@@ -1,0 +1,4 @@
+{
+  'args': ['-dependencies', 'paired.model.Record.size'],
+  'env': {'PYTHONPATH': 'fixtures'},
+}
