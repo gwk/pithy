@@ -6,8 +6,8 @@
 # Context.
 AGENTS.md
 CLAUDE.md
-context/index.json
-context/index.lock
+/context/index.json
+/context/index.lock
 
 # Facility.
 /_facility.local.json
