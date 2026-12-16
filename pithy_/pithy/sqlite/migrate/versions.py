@@ -5,11 +5,15 @@ _context_keywords_ = ['database', 'dry run', 'migration generation', 'python mig
 
 import re
 import types
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, fields, replace
 from importlib import import_module
 from itertools import groupby
-from typing import Callable, cast, Iterable
+from os import close as os_close, fchmod, O_CREAT, O_EXCL, O_WRONLY, open as os_open
+from tempfile import TemporaryDirectory
+from typing import Callable, cast, Iterable, Iterator
 
+from ...filestatus import file_permissions, is_file
 from ...fs import list_dir
 from ...io import read_from_path
 from ...logs import logE, logI, logW
@@ -195,23 +199,7 @@ def run_versioned_migrations(conn:Conn, migrations:types.ModuleType|str, *, targ
   #^ Drift is only meaningful at the latest version, which is the one that the declared schemas describe.
   drift:list[str] = []
 
-  batches = {v: list(g) for v, g in groupby(files, key=lambda f: f.version)}
-  pending:list[tuple[int,list[MigrationFile]]] = []
-  if rerun:
-    if not files:
-      raise MigrationError('rerun: no migration files found.')
-    if target_version != latest:
-      raise MigrationError(f'rerun: can only rerun the latest migration version {latest}; target is {target_version}.')
-    if stored_version != latest:
-      raise MigrationError(
-        f'rerun: database user_version {stored_version} does not match the latest migration version {latest}; '
-        'run pending migrations normally first.')
-    pending.append((latest, batches[latest]))
-  else:
-    for v in range(stored_version + 1, target_version + 1):
-      if v not in batches:
-        raise MigrationError(f'No migration file found for version {v} (stored={stored_version}, target={target_version}).')
-      pending.append((v, batches[v]))
+  pending = plan_batches(files, stored_version=stored_version, target_version=target_version, rerun=rerun)
 
   if pending:
     if dry_run:
@@ -254,6 +242,34 @@ def run_versioned_migrations(conn:Conn, migrations:types.ModuleType|str, *, targ
     else:
       logW(f'Database does not match the declared schemas after migration ({n} statements). '
         'The migration files are incomplete or the database has drifted; run `sync -dry-run` to view the differences.')
+
+
+def plan_batches(files:list[MigrationFile], *, stored_version:int, target_version:int,
+ rerun:bool) -> list[tuple[int,list[MigrationFile]]]:
+  '''
+  Return the batches to run as (version, files) pairs, in order.
+
+  Without rerun these are the versions after stored_version up to target_version; a missing version raises MigrationError.
+  With rerun it is the latest batch; see `run_versioned_migrations` for its requirements.
+  '''
+  latest = max((f.version for f in files), default=0)
+  batches = {v: list(g) for v, g in groupby(files, key=lambda f: f.version)}
+  if rerun:
+    if not files:
+      raise MigrationError('rerun: no migration files found.')
+    if target_version != latest:
+      raise MigrationError(f'rerun: can only rerun the latest migration version {latest}; target is {target_version}.')
+    if stored_version != latest:
+      raise MigrationError(
+        f'rerun: database user_version {stored_version} does not match the latest migration version {latest}; '
+        'run pending migrations normally first.')
+    return [(latest, batches[latest])]
+  pending:list[tuple[int,list[MigrationFile]]] = []
+  for v in range(stored_version + 1, target_version + 1):
+    if v not in batches:
+      raise MigrationError(f'No migration file found for version {v} (stored={stored_version}, target={target_version}).')
+    pending.append((v, batches[v]))
+  return pending
 
 
 def check_tables_readable(c:Cursor, db_names:Iterable[str], schemas:Iterable[Schema]|None) -> None:
@@ -342,10 +358,21 @@ def migrate_database(migrations:types.ModuleType|str, *, config:DbConfig|None=No
   rerun reapplies the latest batch without a restore; see `run_versioned_migrations` for the caveats.
   trial runs the migrations and checks, then rolls back; see `run_versioned_migrations`.
 
-  Locking: the handle takes the group's *shared* advisory lock, and that is sufficient.
+  A configured database whose file is missing is created when the group manifest shows that it is new;
+  see `find_new_databases`. Any other missing file raises MigrationError before anything is created.
+  The new file is created with `create_db_file` before the migrations run, so it starts empty at the group's version.
+  A new database requires a pending migration, since otherwise it would remain empty; it cannot be combined with rerun.
+  After a successful run the manifest records any names that it lacks; see `update_manifest_names`.
+  If the run fails, the new file remains but the manifest does not list it, so a retry treats it as part of the group.
+  dry_run and trial leave the data dir unchanged: an empty temporary database stands in for each new one;
+  see `open_with_stand_ins`.
+
+  Locking: the group's *shared* advisory lock is held throughout, and that is sufficient.
   The migration runs inside a single immediate transaction, so SQLite locking serializes it against concurrent writers.
   The shared advisory lock only needs to exclude the offline file operations that take the exclusive lock
   (backup restoration, file movement, WAL cleanup), which bypass SQLite's locking entirely.
+  This includes the decision that a missing file is new, its creation and the manifest update.
+  An exclusive lock is not used for creation because it would conflict with the shared lock of the migration handle.
   '''
   config = config or Database.global_config()
   if target_version is None:
@@ -353,9 +380,141 @@ def migrate_database(migrations:types.ModuleType|str, *, config:DbConfig|None=No
     if target_version is None:
       raise MigrationError('migrate_database: no target_version given and config.user_version is None.')
 
-  with Database.rw(config) as db: # Shared advisory lock; see the docstring for why exclusive is not required.
-    run_versioned_migrations(db.conn, migrations, target_version=target_version, schemas=schemas, db_names=config.names,
-      rerun=rerun, dry_run=dry_run, trial=trial)
+  with config.shared_lock(): # See the docstring for why exclusive is not required.
+    new_names = find_new_databases(config)
+    if new_names:
+      names_str = ', '.join(new_names)
+      if rerun: raise MigrationError(f'rerun cannot create new databases: {names_str}; run pending migrations normally.')
+      stored_version = _main_user_version(config)
+      _pkg_name, mig_dir = resolve_migrations(migrations)
+      if not plan_batches(find_migrations(mig_dir), stored_version=stored_version, target_version=target_version, rerun=False):
+        raise MigrationError(f'New databases require a pending migration to populate them: {names_str}; '
+          f'the database is at version {stored_version} and the target is {target_version}.')
+      for name in new_names:
+        path = config.path(name)
+        if dry_run or trial:
+          logI('New database would be created.', name=name, path=path)
+        else:
+          logI('Creating new database.', name=name, path=path)
+          create_db_file(path, user_version=stored_version, mode=file_permissions(config.path('main'), follow=True))
+
+    stand_in_names = new_names if (dry_run or trial) else []
+    with open_with_stand_ins(config, stand_in_names, rw=True) as db:
+      run_versioned_migrations(db.conn, migrations, target_version=target_version, schemas=schemas, db_names=config.names,
+        rerun=rerun, dry_run=dry_run, trial=trial)
+
+    if not (dry_run or trial): update_manifest_names(config)
+
+
+def find_new_databases(config:DbConfig) -> list[str]:
+  '''
+  Return the names of the configured databases whose files are missing because they are new to the group.
+
+  The manifest records the group as it last existed; see `DbConfig.load_manifest`.
+  A missing file whose name the manifest does not list is new.
+  If the manifest lists it, the file is lost or the data dir is wrong.
+  Without a manifest the two cases cannot be told apart.
+  The latter cases raise MigrationError for every such file, so that a lost file is never replaced by an empty one.
+  `main` is always listed by a manifest, so it is never new.
+  The caller should hold the group's advisory lock.
+  '''
+  missing = [name for name in config.names if not is_file(config.path(name), follow=True)]
+  if not missing: return []
+  manifest = _load_manifest(config)
+  errors:list[str] = []
+  for name in missing:
+    path = config.path(name)
+    if manifest is None:
+      errors.append(f'Database file not found: {path!r} (db: {name!r}); there is no manifest to show whether it is new. '
+        'For a new group, or a group that predates manifests, run `python3 -m pithy.sqlite.database init APP` '
+        'to create the missing files and write the manifest.')
+    elif name in manifest.names:
+      errors.append(f'Database file not found: {path!r} (db: {name!r}); the manifest lists it, '
+        'so the file is lost or the data dir is wrong. Only databases that the manifest does not list are created.')
+  if errors: raise MigrationError('\n'.join(errors))
+  return missing
+
+
+def create_db_file(path:str, *, user_version:int, mode:int) -> None:
+  '''
+  Create a new, empty database file in WAL mode with the given `user_version` and permission bits.
+
+  The file must not already exist; MigrationError is raised rather than adopting a file that another process created.
+  `mode` is applied exactly, regardless of the umask. The owner and group are set by the OS as for any new file.
+  '''
+  try: fd = os_open(path, O_WRONLY | O_CREAT | O_EXCL, mode)
+  except FileExistsError as e:
+    raise MigrationError(f'Database file already exists; another process may have created it: {path!r}.') from e
+  try: fchmod(fd, mode)
+  finally: os_close(fd)
+  with Conn(path, mode='rw').closing() as conn:
+    journal_mode = conn.run('PRAGMA journal_mode = WAL').one_col()
+    if journal_mode != 'wal':
+      raise MigrationError(f'Failed to set WAL mode on new database {path!r}; got {journal_mode!r}.')
+    conn.cursor().set_user_version('main', user_version)
+
+
+@contextmanager
+def open_with_stand_ins(config:DbConfig, names:Iterable[str], *, rw:bool) -> Iterator[Database]:
+  '''
+  Open the database group with an empty temporary database in place of each named database.
+
+  Each stand-in is created by `create_db_file` with the `user_version` of `main`, as a new database would be.
+  This lets a dry run, a trial or `gen` treat new databases as empty without creating their files in the data dir.
+  With no names this opens the group normally.
+  '''
+  names = list(names)
+  if not names:
+    with Database(config, rw=rw) as db: yield db
+    return
+  user_version = _main_user_version(config)
+  with TemporaryDirectory(prefix='pithy-migrate-') as tmp_dir:
+    paths = {name: path_join(tmp_dir, f'{name}.db') for name in names}
+    for path in paths.values(): create_db_file(path, user_version=user_version, mode=0o600)
+    field_values = {f.name: getattr(config, f.name) for f in fields(config)}
+    with Database(_StandInConfig(**field_values, stand_in_paths=frozendict(paths)), rw=rw) as db: yield db
+
+
+def update_manifest_names(config:DbConfig) -> None:
+  '''
+  Add the configured names that the manifest lacks, once their files exist; without a manifest, do nothing.
+
+  Only the names change. Other differences between the manifest and the config are preserved,
+  so the `pithy.sqlite.database manifest` check still reports them.
+  If the manifest also lists names that the config lacks, the new names are appended and the stale ones are kept.
+  '''
+  manifest = _load_manifest(config)
+  if manifest is None: return
+  added = [name for name in config.names if name not in manifest.names]
+  if not added: return
+  missing = [name for name in added if not is_file(config.path(name), follow=True)]
+  if missing: raise MigrationError(f'Cannot add missing databases to the manifest: {", ".join(missing)}.')
+  names = config.names if set(manifest.names) <= set(config.names) else (*manifest.names, *added)
+  replace(manifest, names=names).write_manifest()
+  logI('Added databases to the manifest.', names=added)
+
+
+@dataclass(frozen=True)
+class _StandInConfig(DbConfig):
+  'A DbConfig whose named databases are at substitute paths; the lock and manifest stay in the data dir.'
+
+  stand_in_paths:frozendict[str,str] = frozendict()
+
+  def path(self, name:str) -> str:
+    return self.stand_in_paths.get(name) or super().path(name)
+
+
+def _load_manifest(config:DbConfig) -> DbConfig|None:
+  'Load the group manifest from the data dir, or return None if it does not exist.'
+  if not is_file(config.manifest_path, follow=True): return None
+  try: return DbConfig.load_manifest(config.data_dir)
+  except Exception as e:
+    raise MigrationError(f'Failed to read the database manifest: {config.manifest_path!r}: {e!r}') from e
+
+
+def _main_user_version(config:DbConfig) -> int:
+  with Conn(config.path('main'), mode='ro').closing() as conn:
+    return conn.cursor().user_version()
 
 
 def generate_migration_file(conn:Conn, migrations:types.ModuleType|str, schemas:Iterable[Schema], *,

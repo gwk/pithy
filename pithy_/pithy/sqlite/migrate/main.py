@@ -28,7 +28,8 @@ from ..database import Database, DbConfig
 from ..schema import Schema
 from .gen import find_undeclared
 from .transaction import MigrationError
-from .versions import check_migrations, check_tables_readable, generate_migration_file, migrate_database, sync_database
+from .versions import (check_migrations, check_tables_readable, find_new_databases, generate_migration_file, migrate_database,
+  open_with_stand_ins, sync_database)
 
 
 def main_migrate(migrations:types.ModuleType|str, *, config:DbConfig|None=None, schemas:Iterable[Schema]|None=None,
@@ -42,7 +43,9 @@ def main_migrate(migrations:types.ModuleType|str, *, config:DbConfig|None=None, 
   * run: run all pending versioned migrations up to the target version, then check the result against the schemas.
     The -rerun flag instead reapplies the latest (presumably idempotent) batch, for quick iteration on its files.
     The -trial flag runs the migrations and checks, then rolls back.
+    A configured database that is new to the group is created first; see `migrate_database`.
   * gen: generate the next versioned migration file by diffing the database against the schemas.
+    A new database is diffed against an empty stand-in, without creating its file.
   * sync: automigrate the database to the current schemas and update `user_version` to the latest migration version;
     use it to reconcile a drifted database without a formal migration.
   * undeclared: list the objects in the database that the schemas do not declare, such as tables removed from a schema.
@@ -85,10 +88,14 @@ def main_migrate(migrations:types.ModuleType|str, *, config:DbConfig|None=None, 
     # see generate_migration_file. The database itself is not modified.
     if schemas is None:
       raise MigrationError('The gen command requires schemas, but none were provided to main_migrate.')
+    # A new database is diffed against an empty stand-in, so its file is not created; see `find_new_databases`.
     cfg = get_config()
-    with Database.ro(cfg) as db:
-      generate_migration_file(db.conn, migrations, schemas, description=args.description,
-        declared_user_version=cfg.user_version)
+    with cfg.shared_lock():
+      new_names = find_new_databases(cfg)
+      if new_names: logI('Diffing new databases against empty stand-ins.', names=new_names)
+      with open_with_stand_ins(cfg, new_names, rw=False) as db:
+        generate_migration_file(db.conn, migrations, schemas, description=args.description,
+          declared_user_version=cfg.user_version)
 
   def main_sync(args:Namespace) -> None:
     'Automigrate the database to the current schemas and update user_version to the latest migration version.'
@@ -117,7 +124,8 @@ def main_migrate(migrations:types.ModuleType|str, *, config:DbConfig|None=None, 
   command_run.add_argument('-target', type=int, default=None, help='Target version; defaults to config.user_version.')
   command_run.add_argument('-rerun', action='store_true',
     help='Reapply the latest (presumably idempotent) batch without a restore; a shortcut for iterating on its files.')
-  command_run.add_argument('-dry-run', action='store_true', help='Print pending migrations without applying them.')
+  command_run.add_argument('-dry-run', action='store_true',
+    help='Print pending migrations and the new databases that would be created, without applying or creating them.')
   command_run.add_argument('-trial', action='store_true',
     help='Run pending migrations and all checks, print any remaining drift, then roll back. '
       'Effects outside the database are not undone.')

@@ -59,7 +59,12 @@ class DbConfig:
 
   @property
   def manifest_path(self) -> str:
-    'Path to the serialized config manifest for this database group.'
+    '''
+    Path to the serialized config manifest for this database group.
+
+    The manifest records the group as it last existed. `pithy.sqlite.migrate` relies on its names
+    to tell a database that is new to the group from one whose file is lost.
+    '''
     return path_join(self.data_dir, manifest_filename)
 
 

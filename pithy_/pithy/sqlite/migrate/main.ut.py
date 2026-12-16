@@ -491,3 +491,149 @@ def _test_gen_error_is_reported() -> None:
         argv=['gen'])
       utest_migrate_error("Schema 'missing' does not exist", pkg, config=config, schemas=[Schema('missing')],
         argv=['undeclared'])
+
+
+def add_aux_config(root:str, *, user_version:int) -> DbConfig:
+  'Initialize a group of only main at version 1 under root, and return a config that adds aux.'
+  data_dir = os.path.join(root, 'data')
+  make_dirs(data_dir)
+  main_only = DbConfig(names=('main',), data_dir=data_dir)
+  with adjust_log_level('silent'):
+    Database.initialize(main_only)
+    with Database.rw(main_only) as db, db.conn:
+      db.conn.execute('CREATE TABLE widgets (id INTEGER PRIMARY KEY)')
+      db.conn.cursor().set_user_version('main', 1)
+  return DbConfig(names=('main', 'aux'), data_dir=data_dir, user_version=user_version)
+
+
+def manifest_names(config:DbConfig) -> list[str]:
+  return list(DbConfig.load_manifest(config.data_dir).names)
+
+
+aux_gadgets_sql = 'CREATE TABLE aux.gadgets (id INTEGER PRIMARY KEY);'
+
+
+# run: a database that the manifest does not list is created with the permissions of main, migrated,
+# and then added to the manifest.
+@utest_run
+def _test_run_new_database() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = add_aux_config(root, user_version=2)
+    os.chmod(config.path('main'), 0o640)
+    write_migration(d, 'm0001_widgets.sql', 'CREATE TABLE widgets (id INTEGER PRIMARY KEY);')
+    write_migration(d, 'm0002_gadgets.sql', aux_gadgets_sql)
+    with adjust_log_level('silent'):
+      main_migrate(pkg, config=config, argv=['run'])
+      utest(['gadgets'], table_names, config, 'aux', _utest_label='aux migrated')
+      with Database.ro(config) as db:
+        utest_val([2, 2], [db.conn.cursor().user_version(name) for name in config.names], 'group versions')
+    utest(0o640, lambda: os.stat(config.path('aux')).st_mode & 0o777, _utest_label='aux mode matches main')
+    utest(['main', 'aux'], manifest_names, config)
+
+
+# run: a missing file that the manifest lists is lost; nothing is created.
+@utest_run
+def _test_run_lost_database() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = make_group_config(root, user_version=1)
+    write_migration(d, 'm0001_gadgets.sql', aux_gadgets_sql)
+    os.remove(config.path('aux'))
+    with adjust_log_level('silent'):
+      utest_migrate_error("(db: 'aux'); the manifest lists it, so the file is lost", pkg, config=config, argv=['run'])
+    utest(False, os.path.exists, config.path('aux'))
+
+
+# run: without a manifest a missing file cannot be classified; nothing is created and the error points to init.
+@utest_run
+def _test_run_missing_manifest() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = add_aux_config(root, user_version=2)
+    write_migration(d, 'm0001_widgets.sql', 'CREATE TABLE widgets (id INTEGER PRIMARY KEY);')
+    write_migration(d, 'm0002_gadgets.sql', aux_gadgets_sql)
+    os.remove(config.manifest_path)
+    with adjust_log_level('silent'):
+      utest_migrate_error('python3 -m pithy.sqlite.database init APP', pkg, config=config, argv=['run'])
+    utest(False, os.path.exists, config.path('aux'))
+    utest(False, os.path.exists, config.manifest_path)
+
+
+# run: if any missing file is lost, no new database is created either.
+@utest_run
+def _test_run_new_and_lost_databases() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    group = make_group_config(root, user_version=1)
+    config = DbConfig(names=('main', 'aux', 'extra'), data_dir=group.data_dir, user_version=1)
+    write_migration(d, 'm0001_tables.sql', aux_gadgets_sql + '\nCREATE TABLE extra.things (id INTEGER PRIMARY KEY);')
+    os.remove(config.path('aux'))
+    with adjust_log_level('silent'):
+      utest_migrate_error("(db: 'aux'); the manifest lists it", pkg, config=config, argv=['run'])
+    utest(False, os.path.exists, config.path('extra'))
+    utest(['main', 'aux'], manifest_names, config)
+
+
+# run -dry-run and -trial: an empty stand-in replaces the new database, and the data dir is left unchanged.
+@utest_run
+def _test_run_new_database_dry_run_and_trial() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = add_aux_config(root, user_version=2)
+    write_migration(d, 'm0001_widgets.sql', 'CREATE TABLE widgets (id INTEGER PRIMARY KEY);')
+    gadgets_sql = 'CREATE TABLE aux.gadgets (id INTEGER PRIMARY KEY NOT NULL) STRICT;'
+    write_migration(d, 'm0002_gadgets.sql', gadgets_sql)
+    schemas = [Schema('aux', structures=[
+      Table('gadgets', is_strict=True, columns=(Column('id', int, is_primary=True, is_unique=True),))])]
+    listing = sorted(os.listdir(config.data_dir))
+    for flag, exp_output in (('-dry-run', f'-- dry run: m0002_gadgets.sql\n{gadgets_sql}\n'), ('-trial', '')):
+      output = StringIO()
+      with redirect_stdout(output), adjust_log_level('silent'):
+        main_migrate(pkg, config=config, schemas=schemas, argv=['run', flag])
+      utest(exp_output, output.getvalue, _utest_label=f'{flag}: output')
+      utest(listing, lambda: sorted(os.listdir(config.data_dir)), _utest_label=f'{flag}: data dir unchanged')
+      utest(['main'], manifest_names, config, _utest_label=f'{flag}: manifest unchanged')
+    records = migrate_records(pkg, config=config, schemas=schemas, argv=['run', '-trial'])
+    utest_val([{'level': 'info', '_': 'New database would be created.', 'name': 'aux', 'path': config.path('aux')}],
+      [r for r in records if r['_'] == 'New database would be created.'])
+
+
+# run: a failed migration leaves the new file without listing it in the manifest; a retry succeeds and lists it.
+@utest_run
+def _test_run_new_database_retry() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = add_aux_config(root, user_version=2)
+    write_migration(d, 'm0001_widgets.sql', 'CREATE TABLE widgets (id INTEGER PRIMARY KEY);')
+    write_migration(d, 'm0002_gadgets.sql', aux_gadgets_sql + '\nSELECT bad_fn();')
+    with adjust_log_level('silent'):
+      utest_exc(Exception, main_migrate, pkg, config=config, argv=['run'])
+      utest(True, os.path.exists, config.path('aux'))
+      utest(['main'], manifest_names, config, _utest_label='manifest not updated after failure')
+      write_migration(d, 'm0002_gadgets.sql', aux_gadgets_sql)
+      main_migrate(pkg, config=config, argv=['run'])
+      utest(['gadgets'], table_names, config, 'aux', _utest_label='retry migrated aux')
+      utest(2, user_version, config)
+    utest(['main', 'aux'], manifest_names, config)
+
+
+# run: a new database requires a pending migration, and cannot be created by a rerun.
+@utest_run
+def _test_run_new_database_without_pending() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = add_aux_config(root, user_version=1)
+    write_migration(d, 'm0001_widgets.sql', 'CREATE TABLE widgets (id INTEGER PRIMARY KEY);')
+    with adjust_log_level('silent'):
+      utest_migrate_error('New databases require a pending migration to populate them: aux', pkg, config=config, argv=['run'])
+      utest_migrate_error('rerun cannot create new databases: aux', pkg, config=config, argv=['run', '-rerun'])
+    utest(False, os.path.exists, config.path('aux'))
+
+
+# gen: a new database is diffed against an empty stand-in without creating its file.
+@utest_run
+def _test_gen_new_database() -> None:
+  with tempfile.TemporaryDirectory() as root, migrations_pkg() as (pkg, d):
+    config = add_aux_config(root, user_version=2)
+    write_migration(d, 'm0001_widgets.sql', 'CREATE TABLE widgets (id INTEGER PRIMARY KEY);')
+    schemas = [Schema('aux', structures=[Table('gadgets', columns=(Column('id', int, is_primary=True, is_unique=True),))])]
+    with adjust_log_level('silent'):
+      main_migrate(pkg, config=config, schemas=schemas, argv=['gen', 'gadgets'])
+    with open(os.path.join(d, 'm0002_gadgets.sql')) as f:
+      utest_val(True, 'CREATE TABLE aux."gadgets"' in f.read(), 'gen created the aux table')
+    utest(False, os.path.exists, config.path('aux'))
+    utest(['main'], manifest_names, config)

@@ -73,8 +73,10 @@ The script must run in the application's environment, because `.py` migrations c
   `-rerun -trial` rehearses a rerun: it reapplies the latest batch, runs the checks and rolls back,
   so a batch that is not idempotent cannot corrupt the database.
   The result describes the batch applied on top of its own earlier result, so it is only meaningful for an idempotent batch.
+  A database that is new to the group is created before the migrations run; see "Adding a database".
 * `gen [description]`: generate the next numbered migration file by diffing the database against the declared schemas.
   Refuses unless the database `user_version` equals the latest migration file version; see the workflow below.
+  A new database is diffed against an empty stand-in, so its file is not created.
 * `sync [-dry-run]`: diff the live database against the declared schemas, apply the difference, and update
   `user_version` across the group to the latest migration file version, in a single transaction.
   Sync does not run any migration files. It is useful for reconciling a drifted database or adopting an existing one.
@@ -142,6 +144,40 @@ Comments stored by earlier migrations remain until the table is rebuilt.
 SQLite would store comments written inside a table definition, but ALTER TABLE cannot update them, so they would become stale.
 A change that only edits descriptions needs no migration and no version bump.
 
+### Adding a database
+
+A group is declared by `DbConfig.names`, and every configured file must exist to open it.
+To add a database, add its name to the config, declare its schema, and run `gen` and `run` as usual.
+`run` creates the new file, because a migration cannot.
+
+The data dir holds a manifest (`_db_manifest.json`) that records the group as it last existed.
+`run` uses it to classify each configured database whose file is missing:
+* The manifest does not list the name: the database is new. It is created in WAL mode, migrated, and added to the manifest.
+* The manifest lists the name: the file is lost or the data dir is wrong. The run fails.
+* There is no manifest: the run fails. For a new group, or a group that predates manifests,
+  run `python3 -m pithy.sqlite.database init APP` to create the missing files and write the manifest.
+
+`main` is always listed, so a missing `main` is always an error.
+If any missing file is an error, no file is created.
+A lost file is therefore never replaced by an empty one.
+
+A new database requires a pending migration; otherwise it would remain empty. It cannot be created by `-rerun`.
+The new file starts with the `user_version` of `main`, so the group stays in sync.
+Its permission bits are copied from `main.db`; its owner is the user that runs the migration.
+Its group follows the OS rules for a new file: on Linux the process group, unless the data dir is setgid.
+A deploy that runs migrations as a different user than the application must fix the ownership afterwards.
+
+The manifest is updated only after a successful run, and only its names change;
+other differences from the config are left for the `manifest` check to report.
+If the migration fails, the new file remains, but the manifest does not list it.
+A retry therefore treats the file as part of the group, and the manifest is updated when the run succeeds.
+
+`-dry-run` and `-trial` create no files and do not write the manifest.
+They report each database that would be created, and attach an empty temporary database in its place,
+so a trial runs the new migration and all of its checks.
+
+`check`, `sync` and `undeclared` do not create databases; they fail while a configured file is missing.
+
 ### Data migrations
 
 For migrations that transform existing data, especially semantic fixes written in Python:
@@ -155,6 +191,7 @@ For migrations that transform existing data, especially semantic fixes written i
 ## Deployment
 
 Run `run` during deploy. The target defaults to the application's declared `user_version`.
+A database newly added to the group is created; a lost database file fails the deploy. See "Adding a database".
 A deploy that spans multiple versions replays each pending checked-in step in order;
 intermediate schemas are never recomputed, because each step's diff was generated at development time.
 Everything runs in one transaction, so a failed deploy leaves the database untouched.
