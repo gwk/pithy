@@ -158,6 +158,7 @@ The data dir holds a manifest (`_db_manifest.json`) that records the group as it
   run `python3 -m pithy.sqlite.database init APP` to create the missing files and write the manifest.
 
 `main` is always listed, so a missing `main` is always an error.
+A restore lists only the databases whose files exist, so a backup that predates a new database can be migrated.
 If any missing file is an error, no file is created.
 A lost file is therefore never replaced by an empty one.
 

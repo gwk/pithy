@@ -465,6 +465,20 @@ with adjust_log_level('warn'): # Silence the info-level logging that the backup 
   utest(None, restore_all, no_backups_config, ['main'], local=True, store_name='prod')
   utest(['mutated', 'newer', 'original'], read_rows, db_config.path('main'), _utest_label='restore without a backups dir')
 
+  # The backup predates `aux`, so the restored manifest omits it until its file exists, even if the old manifest listed it.
+  aux_db_config = replace(db_config, names=('main', 'aux'))
+  aux_config = replace(local_config, db_config=aux_db_config)
+  aux_db_config.write_manifest()
+  with patch('pithy.sqlite.backup.logW') as log_warn:
+    restore_all(aux_config, ['main'], local=True, store_name='prod')
+  utest_val(['aux'], log_warn.call_args.kwargs['names'], 'omitted database is logged')
+  utest_val(('main',), DbConfig.load_manifest(db_config.data_dir).names, 'manifest omits a database without a file')
+  with Conn(aux_db_config.path('aux'), mode='rwc').closing() as conn: conn.run('PRAGMA user_version = 1')
+  restore_all(aux_config, ['main'], local=True, store_name='prod')
+  utest(True, aux_db_config.is_manifest_current, _utest_label='manifest lists an existing database that was not restored')
+  remove_file_if_exists(aux_db_config.path('aux'))
+  db_config.write_manifest()
+
   remove_file_if_exists(newer_path)
   remove_file_if_exists(older_path)
 

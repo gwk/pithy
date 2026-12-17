@@ -49,7 +49,7 @@ _context_keywords_ = ['cloud storage', 'database', 'disaster recovery', 'downloa
   'replication', 'restore', 'retention', 'sha1', 'sqlite3_rsync', 'upload', 'vacuum into', 'wal checkpoint']
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from glob import escape, glob
 from hashlib import sha1
 from os import access, getpid, W_OK, X_OK
@@ -59,7 +59,7 @@ from ...cmdparse import Cmd, flag, opt, pos, sub
 from ...date import DateTime, dt_Ymd_HMS, dt_Ymd_HMS_Z
 from ...filestatus import StatResult
 from ...fs import copy_path, file_size, file_stat, is_dir, is_file, move_file, path_exists, remove_file_if_exists
-from ...logs import logI
+from ...logs import logI, logW
 from ...signals import HoldSignals
 from ...sqlite import Conn
 from ...strings import format_byte_count
@@ -463,7 +463,11 @@ def upload_interval_for(config:BackupConfig, name:str) -> float|None:
 
 
 def restore_all(config:BackupConfig, names:Sequence[str], *, store_name:str|None=None, local:bool=False) -> None:
-  'Restore each named database from a store or the latest local download, holding the exclusive group lock throughout.'
+  '''
+  Restore each named database from a store or the latest local download, holding the exclusive group lock throughout.
+
+  After all of them succeed, the manifest is written with only the databases whose files exist; see `write_restored_manifest`.
+  '''
 
   if config.make_restore_store is None: exit('error: backup config has no restore store factory; cannot restore.')
   store = config.make_restore_store(store_name)
@@ -474,9 +478,22 @@ def restore_all(config:BackupConfig, names:Sequence[str], *, store_name:str|None
   with db_config.exclusive_lock():
     for name in names:
       if not restore_db(config, store, name, local=local): exit(1)
-    # The manifest is not part of the backup, so write it here for discovery by generic tools.
-    db_config.write_manifest()
+    write_restored_manifest(db_config)
     config.fix_data_file_perms(db_config.manifest_path)
+
+
+def write_restored_manifest(db_config:DbConfig) -> None:
+  '''
+  Write the group manifest after a restore, omitting configured databases whose files do not exist.
+
+  The manifest is not part of the backup, so it must be written for `pithy.sqlite.migrate` and generic tools.
+  A backup can predate a database that the application has since added.
+  Listing that name would make the migrator treat the new database as a lost file and refuse to create it.
+  Omitted names are logged, because the file could also have been lost. `main` is always listed.
+  '''
+  missing = [name for name in db_config.names if name != 'main' and not is_file(db_config.path(name), follow=True)]
+  if missing: logW('Omitting databases without files from the manifest; the migrator will treat them as new.', names=missing)
+  replace(db_config, names=tuple(name for name in db_config.names if name not in missing)).write_manifest()
 
 
 def restore_db(config:BackupConfig, store:BackupStore, name:str, *, local:bool=False) -> bool:
