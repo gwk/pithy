@@ -103,6 +103,7 @@ class SummarizeCmd(Cmd):
   Definition headers and docstrings are shown as line-numbered source.
   Directory and dotted targets prefer .pyi interfaces. Explicit files select exactly that source;
   headers and -locs retain its .py or .pyi suffix so documentation can be edited at its origin.
+  The Unicode ellipsis `…` marks content elided by the tool; unlike `...`, it is not a Python token.
   '''
 
   help_addenda = (target_resolution_help, safe_path_help)
@@ -117,7 +118,8 @@ class SummarizeCmd(Cmd):
   members:bool = flag(doc='Show class members: methods, nested classes and class-level assignments. Selected classes always show them.')
   locs:bool = flag(doc='Prefix numbered lines with `path:line: ` so that locations survive grep filtering.')
   include_utests:bool = flag(doc='Include `.ut.py` unit test files when walking directories and packages.')
-  uses:bool = flag(doc='Append a `uses:` line to each listed definition, naming the modules and symbols it references.')
+  uses:bool = flag(doc='Append a `uses:` line to each listed definition, naming the modules and symbols it references.\n'
+    'The analysis is static and has the limitations described in `pithy.python.deps -h`.')
 
 
   def run(self) -> None:

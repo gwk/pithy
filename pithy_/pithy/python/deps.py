@@ -64,6 +64,25 @@ class DepsCmd(Cmd):
   Without targets, a query's universe defaults to the top-level package containing the queried module,
   resolved through the Python environment; uses in other packages, test trees or dependent projects need explicit targets.
   Directory and package targets omit `.ut.py` unit test files unless `-include-utests` is given.
+
+  Analysis is static. Names in string annotations, access through `self` or other instances,
+  and dynamic access via `getattr` or `importlib` are not resolved.
+
+  For packages outside the targets, the import form can affect which dependencies the analysis records.
+  Consider three files that each call `os.path.join` with a different import.
+
+  * `import os.path`: identifies `os.path` as a module, so the analysis records `os.path.join` for `os.path.join()`.
+  * `import os`: the analysis records `os.path` for `os.path.join()`.
+  * `from os import path`: the analysis records `os.path` for `path.join()`.
+
+  In the last two files, the analysis treats `path` as a symbol of `os` and drops the symbol name.
+  Calls to `join` and `exists` then produce the same dependency.
+  Adding `from os.path import dirname` to either file identifies `os.path` as a module and restores both symbol names.
+
+  `-dependents os.path.join` finds the call in the first file only.
+  Use `-dependents os.path` to find candidate definitions in all three files, then check the source for calls to `join`.
+
+  Treat an empty dependents result as a lead rather than proof, and confirm it with a text search.
   '''
 
   help_addenda = (target_resolution_help, safe_path_help)

@@ -90,7 +90,7 @@ Dependency analysis combines references from `.py` and `.pyi` files even when an
   * Only direct, statically resolvable references are found; see the limitations below.
 
 For both tools, analysis is static: names in string annotations, access through `self` or other instances, and dynamic access via `getattr` or `importlib` are not resolved.
-Attribute chains into packages outside the targets stop one attribute past the import.
+For packages outside the targets, `deps` can miss symbol names in references through submodules; see `-help` for examples.
 
 
 ## Code Documentation
