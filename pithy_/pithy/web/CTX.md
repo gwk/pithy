@@ -95,7 +95,9 @@ Custom iterators must cooperate by returning periodically; Pithy cannot interrup
 
 The `/tests` page of the dev app (`python3 -m pithy.web.dev`) runs the browser regression checks.
 Run it in both Chromium and WebKit when changing `static/` scripts or stylesheets; `just check` does not run these checks.
+The page is the regression test for both engines, so do not skip them.
 Automation can await the `window.pithyDevTests` promise on that page; `dev/tests.py` describes the result.
+To minimize output, return only the status and the failed results.
 
 The page runs style checks in a scratch frame, then each fixture page in `dev/static/tests/` in its own frame.
 Add a fixture page by loading `suite.js` in it and listing it in `fixture_pages` in `dev/tests.py`.
