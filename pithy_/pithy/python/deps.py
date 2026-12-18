@@ -20,6 +20,7 @@ Symbol dependencies are inferred by straightforward static lexical interpretatio
 each name or attribute chain loaded within a definition is resolved through the enclosing scopes built by
 `pithy.python.sem.scopes` to a scope-local import, a module-level import or a module-level binding.
 Attribute chains through module imports resolve to the accessed symbol, e.g. `import pkg.mod; pkg.mod.f()` records `pkg.mod.f`.
+For packages outside the targets, the analysis may stop at a submodule and omit the symbol name. See `_RefCollector`.
 Methods and nested classes are separate symbols such as `Cls.method`; each reference keeps its source position.
 Module-level statements outside any definition belong to the pseudo-symbol `<module>`.
 Names in string annotations are not analyzed.
@@ -421,8 +422,14 @@ class _RefCollector:
   and resolve each loaded name or attribute chain against the scopes that enclose it.
   A name resolves through the enclosing scopes, skipping class scopes as Python does, to a scope-local import,
   a module-level import, or a module-level binding; names bound locally along the way, and builtins, are not dependencies.
-  An attribute chain rooted at a module extends while each prefix resolves to a module within the target roots,
-  then takes one more attribute as the symbol; so `import os; os.path.join` records `os.path` and `pkg.mod.f()` records `pkg.mod.f`.
+
+  For a reference through a module, follow each known submodule and record the next attribute as the symbol.
+  For example, given `import a.b.c`, the reference `a.b.c.f()` contributes the dependency `a.b.c.f`.
+
+  The collector recognizes imported top-level modules and modules under the target roots.
+  Both `import a.b.c` and `from a.b.c import x` identify `a.b` and `a.b.c` as modules throughout the file.
+  With `from a import b`, `b` could be a submodule or another attribute of `a`.
+  If the collector cannot identify `a.b` as a module, `b.c.f()` contributes only `a.b`.
   '''
 
   def __init__(self, graph:DepGraph, module:str, path:str, root:ScopeInfo, refs:dict[str,list[Ref]]) -> None:
@@ -432,6 +439,20 @@ class _RefCollector:
     self.root = root
     self.refs = refs
     self.scopes = {id(s.node): s for s in iter_scope_tree(root)}
+    self.imported_modules:set[str] = set()
+    for node in root.node.walk():
+      if isinstance(node, SemImport):
+        for alias in node.names:
+          self.add_imported_module(alias.name)
+      elif isinstance(node, SemImportFrom):
+        self.add_imported_module(graph.resolve_relative(module, node.module, node.level or 0))
+
+
+  def add_imported_module(self, qual:str) -> None:
+    'Record the imported module and each parent package.'
+    while qual and qual not in self.imported_modules:
+      self.imported_modules.add(qual)
+      qual = qual.rpartition('.')[0]
 
 
   def child_scope(self, node:SemScope) -> ScopeInfo:
@@ -507,10 +528,11 @@ class _RefCollector:
     if resolved is None: return
     qual, is_module = resolved
     if qual == f'{self.module}.{top}': return # A symbol's references to itself are not dependencies.
-    if is_module:
+    if is_module or qual in self.imported_modules:
       for attr in chain[1:]:
         qual = f'{qual}.{attr}'
-        if self.graph.resolve_module(qual) is None: break # The first non-module attribute is the symbol.
+        if qual not in self.imported_modules and self.graph.resolve_module(qual) is None: break
+        #^ The first non-module attribute is the symbol.
     self.refs.setdefault(sym, []).append(Ref(qual, self.path, node.line_num, node.col_num))
 
 

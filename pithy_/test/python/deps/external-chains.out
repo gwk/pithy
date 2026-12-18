@@ -1,0 +1,9 @@
+Module dependencies of chains:
+concurrent  email.mime.text  importlib  os.path  urllib  urllib.parse
+
+Symbol dependencies within chains:
+chains.via_dotted_alias: email.mime.text.MIMEText
+chains.via_dotted_import: os.path.join
+chains.via_from_import: concurrent.futures
+chains.via_from_module: urllib.parse.unquote  urllib.parse.urlsplit
+chains.via_top_level_import: importlib.util
