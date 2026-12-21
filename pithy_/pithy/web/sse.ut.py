@@ -100,6 +100,14 @@ def test_headers_heartbeats_and_absolute_lifetime() -> None:
     utest(b': heartbeat\n\n', next, body)
     clock.return_value = 130
     utest_exc(StopIteration, next, body)
+  response = SseResponse(iter([None, None]), heartbeat_interval=10, heartbeat_event='heartbeat')
+  with patch('pithy.web.sse.monotonic', return_value=100) as clock:
+    body = iter(response.body) # type: ignore[arg-type]
+    utest(b'', next, body)
+    clock.return_value = 110
+    utest(b'event: heartbeat\ndata: \n\n', next, body)
+  utest_exc(ValueError, SseResponse, iter(()), heartbeat_event='')
+  utest_exc(ValueError, SseResponse, iter(()), heartbeat_event='a\nb')
   channel = SseChannel()
   response = SseResponse(channel)
   close_response_body(response.body) # Before the first next(), as for a HEAD response or a rejected stream.

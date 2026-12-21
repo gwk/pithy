@@ -79,16 +79,24 @@ class SseResponse(Response):
   `events` yields SseEvent, or None to give the sender an opportunity to check its deadlines while idle.
   `max_duration` defaults to five minutes; the native server can impose a shorter `stream_max_duration`.
   Expiration is normal completion. Reconnecting clients authenticate again and may supply Last-Event-ID.
-  Heartbeats are comments and do not dispatch browser events. Proxy buffering must also be disabled in deployment.
+  Proxy buffering must also be disabled in deployment.
+
+  A heartbeat is sent when no event has been sent for `heartbeat_interval` seconds.
+  Its writes detect disconnected clients and keep intermediaries from closing an idle connection.
+  By default it is a comment, which browsers do not dispatch.
+  `heartbeat_event` names an event with empty data to send instead, so that a client can detect a stalled stream:
+  if no message of any kind arrives within a few intervals, the stream is stale.
   '''
 
   def __init__(self, events:Iterator[SseEvent|None], *, headers:ResponseHeadersDict|None=None,
-   heartbeat_interval:float=15.0, max_duration:float=300.0) -> None:
+   heartbeat_interval:float=15.0, heartbeat_event:str|None=None, max_duration:float=300.0) -> None:
     for name, value in (('heartbeat_interval', heartbeat_interval), ('max_duration', max_duration)):
       if not isfinite(value) or value <= 0: raise ValueError(f'{name} must be finite and positive; received: {value!r}.')
     response_headers:ResponseHeadersDict = {'cache-control': 'no-cache', 'x-accel-buffering': 'no'}
+    if heartbeat_event == '': raise ValueError('SSE heartbeat event name must not be empty; use None for comments.')
+    heartbeat = bytes(SseEvent(comment='heartbeat') if heartbeat_event is None else SseEvent(data='', event=heartbeat_event))
     if headers is not None: response_headers.update(headers)
-    super().__init__(HTTPStatus.OK, body=_SseBody(events, heartbeat_interval, max_duration),
+    super().__init__(HTTPStatus.OK, body=_SseBody(events, heartbeat_interval, heartbeat, max_duration),
       headers=response_headers, media_type='text/event-stream')
 
 
@@ -160,9 +168,10 @@ class SseChannel(Iterator[SseEvent|None]):
 
 class _SseBody(Iterator[bytes]):
 
-  def __init__(self, events:Iterator[SseEvent|None], heartbeat_interval:float, max_duration:float) -> None:
+  def __init__(self, events:Iterator[SseEvent|None], heartbeat_interval:float, heartbeat:bytes, max_duration:float) -> None:
     self.events = events
     self.heartbeat_interval = heartbeat_interval
+    self.heartbeat = heartbeat
     self.max_duration = max_duration
     self.started:float|None = None
     self.last_send = 0.0
@@ -186,7 +195,7 @@ class _SseBody(Iterator[bytes]):
       return bytes(event)
     if now - self.last_send >= self.heartbeat_interval:
       self.last_send = now
-      return b': heartbeat\n\n'
+      return self.heartbeat
     return b''
 
 
