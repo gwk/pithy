@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 from weakref import ref
 
+from h11 import Data
 from pithy.web.app import WebApp
 from pithy.web.auth import allow_public
 from pithy.web.request import Request
@@ -190,6 +191,32 @@ def test_lifetime_and_shutdown_close_quiet_channels() -> None:
         utest(True, app.channels[0].closed.wait, 1)
     utest_val(True, monotonic() - start < 2)
     utest_val([200], [record['s'] for record in records])
+
+
+@utest_run
+def test_sse_send_grace_at_lifetime_limit() -> None:
+  start = monotonic()
+  deadline = start + ServerConfig().stream_max_duration
+
+  def frame(data:bytes) -> Data:
+    # Simulate a pause after the loop checked the deadline but before the socket timeout is set.
+    clock.return_value = deadline + offset
+    return Data(data=data)
+
+  class RecordingSocket(TestSocket):
+    def settimeout(self, timeout:float) -> None:
+      if self.sends == 1:
+        timeouts.append(timeout)
+        clock.return_value = deadline + 0.002
+
+  for offset in (-0.001, 0.001):
+    timeouts:list[float] = []
+    socket = RecordingSocket(b'GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')
+    with patch('pithy.web.server.monotonic', return_value=start) as clock, patch('pithy.web.server.h11_Data', frame), \
+     patch('pithy.web.server.logI'):
+      handle_connection(App(), socket, log_access=False)
+    utest_val([deadline_scan_interval], timeouts)
+    utest(True, socket.sent.endswith, b'data: ready\n\n\r\n0\r\n\r\n')
 
 
 class GeneratorApp(App):

@@ -611,7 +611,9 @@ class ServerConfig:
     its terminal chunk, so that clients can detect the truncation. An iterator must return periodically for expiration
     and shutdown to take effect. SSE channels do so; arbitrary application code cannot be interrupted.
     Empty chunks let the server check deadlines without sending data. Each nonempty chunk is sent in recv_size pieces
-    with conn_timeout per send. The minimum send rate counts only time spent sending, excluding producer waiting.
+    with conn_timeout per send. A write that starts near expiration has deadline_scan_interval to finish,
+    as does the terminal chunk of an SSE response ending due to expiration or shutdown.
+    The minimum send rate counts only time spent sending, excluding producer waiting.
   max_connections: the maximum number of open client connections, including idle ones.
     At capacity, a new connection replaces the longest idle connection, or is dropped if none is idle.
     None selects `default_max_connections`, reduced if necessary to fit the soft descriptor limit
@@ -1100,9 +1102,13 @@ class WebServer:
     credit = cfg.conn_timeout
 
     def send(data:bytes, *, limit:float|None=None) -> None:
-      'Send with a timeout bounded by `limit` if given, and otherwise by the remaining stream lifetime.'
+      '''
+      Send with a timeout bounded by `limit`,
+      which defaults to the remaining stream lifetime but at least `deadline_scan_interval`.
+      '''
       nonlocal credit
-      timeout = min(cfg.conn_timeout, credit, stream.deadline - monotonic() if limit is None else limit)
+      if limit is None: limit = max(stream.deadline - monotonic(), deadline_scan_interval)
+      timeout = min(cfg.conn_timeout, credit, limit)
       if timeout <= 0: raise TimeoutError('Minimum stream send rate not met.')
       conn.socket.settimeout(timeout)
       started = monotonic()
@@ -1112,7 +1118,7 @@ class WebServer:
 
     try:
       conn.set_phase('response')
-      send(stream.head, limit=deadline_scan_interval if monotonic() >= stream.deadline else None)
+      send(stream.head)
       conn.response_sent = True
       conn.response_status = stream.status
       while True:
